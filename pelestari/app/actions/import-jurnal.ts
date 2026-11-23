@@ -49,6 +49,11 @@ const PREFIX_JENIS: Record<string, JenisJurnal> = {
     KK: "KK",
 };
 
+// Berhenti membaca sheet setelah sekian baris berturut-turut tanpa nomor
+// register. Mencegah file dengan jutaan baris kosong berformat membuat
+// server macet / kehabisan memori.
+const MAKS_BARIS_KOSONG_BERTURUT = 200;
+
 function detectJenisFromRegister(noRegistrasi: string): JenisJurnal | null {
     const m = noRegistrasi
         .trim()
@@ -213,6 +218,8 @@ function collectRowsByRegisterPrefix(
 
         const headerMap = buildHeaderMap(sheet, headerRowIdx);
 
+        let kosongBerturut = 0;
+
         for (let r = headerRowIdx + 1; r <= sheet.rowCount; r++) {
             const row = sheet.getRow(r);
 
@@ -220,7 +227,21 @@ function collectRowsByRegisterPrefix(
                 getCellValue(row, headerMap, ...HEADER_NO_REGISTER)
             );
 
-            if (!noRegistrasi) continue;
+            if (!noRegistrasi) {
+                kosongBerturut++;
+
+                if (kosongBerturut >= MAKS_BARIS_KOSONG_BERTURUT) {
+                    console.log(
+                        `BERHENTI BACA SHEET ${sheet.name} di baris ${r} ` +
+                        `(${MAKS_BARIS_KOSONG_BERTURUT} baris kosong berturut-turut)`
+                    );
+                    break;
+                }
+
+                continue;
+            }
+
+            kosongBerturut = 0;
 
             const jenis = detectJenisFromRegister(noRegistrasi);
 
@@ -493,6 +514,12 @@ type EvaluasiJurnalCo =
         noAkunKasBank: string;
     }
     | {
+        status: "register_bank";
+        totalDebit: number;
+        totalKredit: number;
+        noAkunKasBank: string;
+    }
+    | {
         status: "tidak_valid";
         totalDebit: number;
         totalKredit: number;
@@ -503,6 +530,9 @@ type EvaluasiJurnalCo =
  * Tentukan perlakuan satu jurnal CO (satu nomor register):
  *  - debit = kredit            -> dipakai apa adanya
  *  - hanya ada sisi debit      -> baris bank ditambah otomatis di sisi kredit
+ *                                 (akun dari kolom Rekening)
+ *  - hanya ada sisi kredit     -> format register bank (Kredit = uang keluar
+ *                                 dari bank): akun lawan di-Debit, bank di-Kredit
  *                                 (akun dari kolom Rekening)
  *  - selain itu                -> tidak valid, jurnal dilewati
  */
@@ -532,6 +562,29 @@ function evaluasiJurnalCo(
 
         return {
             status: "bank_otomatis",
+            totalDebit,
+            totalKredit,
+            noAkunKasBank,
+        };
+    }
+
+    // Register bank: hanya ada Kredit (uang keluar dari bank).
+    // Akun lawan = Debit, bank (dari kolom Rekening) = Kredit.
+    if (totalDebit <= TOLERANSI_SELISIH && totalKredit > 0) {
+        const noAkunKasBank =
+            grup.map((p) => p.noAkunKasBank).find((v) => !!v) ?? null;
+
+        if (!noAkunKasBank) {
+            return {
+                status: "tidak_valid",
+                totalDebit,
+                totalKredit,
+                alasan: `Jurnal ${noRegistrasi}: Rekening kosong / belum dimapping ke akun Kas/Bank`,
+            };
+        }
+
+        return {
+            status: "register_bank",
             totalDebit,
             totalKredit,
             noAkunKasBank,
@@ -652,7 +705,7 @@ export async function previewImportJurnal(
                 .join(" - ");
 
             const debit = toNumber(
-                getCellValue(row, headerMap, "Debit")
+                getCellValue(row, headerMap, "Debit", "Debet")
             );
 
             const detail = toText(
@@ -799,6 +852,8 @@ export async function previewImportJurnal(
          *  - Debit = Kredit : dipakai apa adanya (tanpa baris bank).
          *  - Hanya Debit    : baris bank ditambah otomatis di sisi kredit,
          *                     akun dari kolom Rekening.
+         *  - Hanya Kredit   : format register bank (uang keluar dari bank):
+         *                     akun lawan di-Debit, bank di-Kredit.
          *  - Selain itu     : jurnal dilewati.
          * Kolom Rekening tidak wajib selama jurnal sudah seimbang.
          */
@@ -814,7 +869,7 @@ export async function previewImportJurnal(
                 rekeningExcel: toText(getCellValue(row, headerMap, "Rekening")),
                 penerima: toText(getCellValue(row, headerMap, "Penerima")),
                 pemohon: toText(getCellValue(row, headerMap, "User")),
-                debit: toNumber(getCellValue(row, headerMap, "Debit")),
+                debit: toNumber(getCellValue(row, headerMap, "Debit", "Debet")),
                 kredit: toNumber(getCellValue(row, headerMap, "Kredit")),
                 keterangan: toText(getCellValue(row, headerMap, "Keterangan")),
                 kelompokBiaya: toText(
@@ -985,6 +1040,9 @@ export async function previewImportJurnal(
             } else if (evaluasi.status === "bank_otomatis") {
                 // Tetap "siap"; beri tahu di preview bahwa baris bank akan ditambah.
                 grup[0].peringatan = `Baris bank otomatis: Kredit ${evaluasi.noAkunKasBank} sebesar ${evaluasi.totalDebit}`;
+            } else if (evaluasi.status === "register_bank") {
+                // Info bank dipertahankan; arah jurnal dibalik saat commit.
+                grup[0].peringatan = `Register bank: akun lawan di-Debit, Kredit ${evaluasi.noAkunKasBank} sebesar ${evaluasi.totalKredit}`;
             } else {
                 // Jurnal sudah seimbang: tidak ada bank sama sekali.
                 // Kosongkan info rekening agar preview tidak menampilkan bank -> akun.
@@ -1267,7 +1325,8 @@ export async function commitImportJurnal(rows: ImportPreviewRow[]) {
             }
 
             // CO: satu jurnal utuh. Semua baris harus siap, lalu jurnal dievaluasi:
-            // seimbang -> apa adanya; hanya debit -> bank otomatis; selain itu gagal.
+            // seimbang -> apa adanya; hanya debit -> bank otomatis;
+            // hanya kredit -> register bank; selain itu gagal.
             let evaluasiCo: EvaluasiJurnalCo | null = null;
 
             if (firstRow.jenis === "CO") {
@@ -1349,12 +1408,20 @@ export async function commitImportJurnal(rows: ImportPreviewRow[]) {
                         firstRow.keterangan || "Import Pemasukan (CI)",
                 });
             } else if (firstRow.jenis === "CO") {
-                // Pengeluaran: baris jurnal dipakai apa adanya dari Excel.
+                // Register bank: Kredit di Excel = uang keluar dari bank,
+                // jadi di jurnal menjadi Debit pada akun lawan.
+                const registerBank =
+                    !!evaluasiCo && evaluasiCo.status === "register_bank";
+
+                // Pengeluaran: baris jurnal dari Excel (arah dibalik
+                // bila format register bank).
                 for (const row of groupRows) {
                     items.push({
                         accountCode: row.noAkunLawan,
-                        debit: row.debit ?? 0,
-                        kredit: row.kredit ?? 0,
+                        debit: registerBank
+                            ? row.kredit ?? 0
+                            : row.debit ?? 0,
+                        kredit: registerBank ? 0 : row.kredit ?? 0,
                         keterangan:
                             row.keterangan ||
                             keteranganJurnal ||
@@ -1369,6 +1436,18 @@ export async function commitImportJurnal(rows: ImportPreviewRow[]) {
                         accountCode: evaluasiCo.noAkunKasBank,
                         debit: 0,
                         kredit: evaluasiCo.totalDebit,
+                        keterangan:
+                            keteranganJurnal || "Import Pengeluaran (CO)",
+                    });
+                }
+
+                // Register bank: baris bank di sisi kredit
+                // (akun dari kolom Rekening).
+                if (evaluasiCo && evaluasiCo.status === "register_bank") {
+                    items.push({
+                        accountCode: evaluasiCo.noAkunKasBank,
+                        debit: 0,
+                        kredit: evaluasiCo.totalKredit,
                         keterangan:
                             keteranganJurnal || "Import Pengeluaran (CO)",
                     });
