@@ -80,9 +80,6 @@ export default function JurnalUmumListPage() {
     isBalanced: false,
   })
 
-  // BULK DELETE: id jurnal yang dipilih
-  const [selectedIds, setSelectedIds] = useState<number[]>([])
-
   const totalItems = totalData
   const totalPagesSafe = Math.max(1, totalPages)
 
@@ -123,11 +120,6 @@ export default function JurnalUmumListPage() {
 
     return () => clearTimeout(handler)
   }, [searchInput])
-
-  // Kosongkan pilihan saat filter / pencarian / ukuran halaman berubah
-  useEffect(() => {
-    setSelectedIds([])
-  }, [startDate, endDate, searchQuery, pageSize, sortMode])
 
   const loadData = async () => {
     const thisRequestId = ++requestIdRef.current
@@ -201,74 +193,9 @@ export default function JurnalUmumListPage() {
     const res = await deleteJurnalByHeader(jurnalId)
     if (res.success) {
       swal.success(res.message)
-      setSelectedIds((prev) => prev.filter((id) => id !== jurnalId))
       await loadData()
     } else {
       swal.error("Gagal menghapus transaksi: " + res.message)
-    }
-    setLoading(false)
-  }
-
-  // ===== BULK DELETE =====
-  const pageIds = jurnalList.map((j) => j.id as number)
-  const allPageSelected =
-    pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id))
-  const somePageSelected = pageIds.some((id) => selectedIds.includes(id))
-
-  const toggleSelectOne = (id: number) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
-    )
-  }
-
-  const toggleSelectAllPage = () => {
-    setSelectedIds((prev) =>
-      allPageSelected
-        ? prev.filter((id) => !pageIds.includes(id))
-        : Array.from(new Set([...prev, ...pageIds]))
-    )
-  }
-
-  const handleBulkDelete = async () => {
-    if (selectedIds.length === 0) return
-
-    if (
-      !(await swal.confirm(
-        `Apakah Anda yakin ingin menghapus ${selectedIds.length} transaksi jurnal terpilih? Tindakan ini tidak dapat dibatalkan.`
-      ))
-    )
-      return
-
-    setLoading(true)
-    let successCount = 0
-    const failedMessages: string[] = []
-
-    for (const id of selectedIds) {
-      try {
-        const res = await deleteJurnalByHeader(id)
-        if (res.success) successCount++
-        else failedMessages.push(res.message)
-      } catch (err: any) {
-        failedMessages.push(err.message)
-      }
-    }
-
-    if (failedMessages.length === 0) {
-      swal.success(`${successCount} transaksi jurnal berhasil dihapus.`)
-    } else {
-      swal.error(
-        `${successCount} berhasil dihapus, ${failedMessages.length} gagal.\n${failedMessages[0]}`
-      )
-    }
-
-    // jika semua baris di halaman ini terhapus, mundur satu halaman
-    const deletedAllOnPage =
-      pageIds.length > 0 && pageIds.every((id) => selectedIds.includes(id))
-    setSelectedIds([])
-    if (deletedAllOnPage && currentPage > 1) {
-      setCurrentPage((p) => p - 1) // memicu loadData lewat useEffect
-    } else {
-      await loadData()
     }
     setLoading(false)
   }
@@ -443,52 +370,12 @@ export default function JurnalUmumListPage() {
         </div>
       </div>
 
-      {/* TOOLBAR BULK DELETE */}
-      {selectedIds.length > 0 && (
-        <div className="flex w-full items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-3">
-          <span className="text-xs font-semibold text-rose-700">
-            {selectedIds.length} transaksi jurnal dipilih
-          </span>
-          <div className="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              onClick={() => setSelectedIds([])}
-              disabled={loading}
-              className="h-9 rounded-lg px-3 text-xs font-semibold text-zinc-600 hover:bg-white"
-            >
-              Batal Pilih
-            </Button>
-            <Button
-              onClick={handleBulkDelete}
-              disabled={loading}
-              className="h-9 gap-2 rounded-lg bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-700"
-            >
-              <Trash2 className="h-4 w-4" /> HAPUS TERPILIH
-            </Button>
-          </div>
-        </div>
-      )}
-
       {/* TABEL DATA JURNAL */}
       <div className="w-full overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
         <div className="w-full overflow-x-auto">
-          <Table className="w-full min-w-[1290px] border-collapse">
+          <Table className="w-full min-w-[1240px] border-collapse">
             <TableHeader className="border-b border-zinc-200 bg-zinc-50/70">
               <TableRow className="text-[11px] font-bold tracking-wider text-zinc-600 uppercase">
-                <TableHead className="w-[50px] px-4 py-3.5">
-                  <input
-                    type="checkbox"
-                    checked={allPageSelected}
-                    ref={(el) => {
-                      if (el)
-                        el.indeterminate = !allPageSelected && somePageSelected
-                    }}
-                    onChange={toggleSelectAllPage}
-                    disabled={loading || jurnalList.length === 0}
-                    className="h-4 w-4 cursor-pointer accent-zinc-900"
-                    title="Pilih semua di halaman ini"
-                  />
-                </TableHead>
                 <TableHead className="w-[110px] px-4 py-3.5">Tanggal</TableHead>
                 <TableHead className="w-[160px] px-4 py-3.5">
                   No. Registrasi
@@ -530,7 +417,7 @@ export default function JurnalUmumListPage() {
               {loading ? (
                 <TableRow>
                   <TableCell
-                    colSpan={14}
+                    colSpan={13}
                     className="h-40 text-center text-zinc-400 italic"
                   >
                     Memuat data transaksi dari server...
@@ -543,7 +430,6 @@ export default function JurnalUmumListPage() {
                     : []
                   const totalItems =
                     itemsArray.length > 0 ? itemsArray.length : 1
-                  const isSelected = selectedIds.includes(jurnal.id)
 
                   const itemsToRender =
                     itemsArray.length > 0
@@ -561,26 +447,10 @@ export default function JurnalUmumListPage() {
                     return (
                       <TableRow
                         key={`${jurnal.id}-${idx}`}
-                        className={`transition-colors hover:bg-zinc-50/60 ${
-                          isSelected ? "bg-rose-50/40" : ""
-                        }`}
+                        className="transition-colors hover:bg-zinc-50/60"
                       >
                         {idx === 0 && (
                           <>
-                            {/* CHECKBOX */}
-                            <TableCell
-                              rowSpan={totalItems}
-                              className="border-r border-zinc-100 bg-zinc-50/30 px-4 py-4 align-top"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isSelected}
-                                onChange={() => toggleSelectOne(jurnal.id)}
-                                disabled={loading}
-                                className="h-4 w-4 cursor-pointer accent-zinc-900"
-                              />
-                            </TableCell>
-
                             {/* TANGGAL */}
                             <TableCell
                               rowSpan={totalItems}
@@ -732,7 +602,7 @@ export default function JurnalUmumListPage() {
               ) : (
                 <TableRow>
                   <TableCell
-                    colSpan={14}
+                    colSpan={13}
                     className="h-32 text-center text-zinc-400 italic"
                   >
                     Tidak ada rekaman transaksi jurnal pada rentang waktu ini.

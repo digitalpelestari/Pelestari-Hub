@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { revalidatePath } from "next/cache";
 import ExcelJS from "exceljs";
 import { lookupReferensi } from "@/app/actions/referensi";
+import { catatActivityLog, getLogUser } from "@/lib/activityLog";
 
 interface JurnalItemPayload {
   accountCode: string;
@@ -22,15 +23,32 @@ interface JurnalPayload {
   pemohonId?: number | null;
   keterangan: string;
   items: JurnalItemPayload[];
+  /** Penanda untuk activity log. Import Excel mengirim "IMPORT". */
+  logAksi?: "CREATE" | "IMPORT";
 }
+
+/**
+ * Helper: Normalisasi nomor akun
+ * Contoh: "3-9000" -> "39000"
+ */
+function normalisasiAkun(noAkun: string): string {
+  return String(noAkun).trim().replace(/[^0-9A-Za-z]/g, "");
+}
+
+/**
+ * Akun yang saldonya SELALU bertambah,
+ * baik dicatat di Debit maupun di Kredit.
+ * 81200 = POS PDP
+ */
+const SELALU_TAMBAH = new Set<string>(["81200"]);
 
 /**
  * Helper: Cek apakah akun bersaldo normal Debit atau Kredit
  */
 function isNormalDebit(noAkun: string): boolean {
-  // Normalisasi: "3-9000" -> "39000"
-  const akun = String(noAkun).trim().replace(/[^0-9A-Za-z]/g, "");
+  const akun = normalisasiAkun(noAkun);
 
+  // Akun yang diperlakukan kredit-normal (Kredit = bertambah, Debit = berkurang)
   const KREDIT_NORMAL_OVERRIDE = new Set<string>([
     "13002",
     "13003",
@@ -38,11 +56,12 @@ function isNormalDebit(noAkun: string): boolean {
     "41001",
     "41002",
     "81100",
+    // 81200 (POS PDP) tidak di sini: ditangani oleh SELALU_TAMBAH
 
     // Utang Pajak (kredit-normal: Kredit = bertambah, Debit = berkurang)
     "22100", // Utang PPh 21
     "22101", // Utang PPh 23
-    "22102", // Utang PPN (dipindah ke DEBIT_NORMAL_OVERRIDE)
+    "22102", // Utang PPN
     "22103", // Utang PPh Badan
     "22104", // Utang Pasal 4 (2) Sewa Bangunan
   ]);
@@ -65,8 +84,6 @@ function isNormalDebit(noAkun: string): boolean {
     return true;
   }
 
-  // Catatan: 81200 (POS PDP) tidak ada di override,
-  // sehingga mengikuti prefix 8 => debit-normal (Debit = bertambah)
   const prefix = akun.charAt(0);
 
   return (
@@ -79,26 +96,6 @@ function isNormalDebit(noAkun: string): boolean {
   );
 }
 
-const AKUN_PDP = "81200";
-
-function normalisasiAkun(noAkun: string): string {
-  return String(noAkun).trim().replace(/[^0-9A-Za-z]/g, "");
-}
-
-/**
- * True jika jurnal punya POS PDP (81200) di sisi Debit.
- * Berlaku untuk item payload (accountCode) maupun baris DB (no_akun).
- */
-function jurnalPdpDebit(
-  items: { accountCode?: string; no_akun?: string; debit: any }[]
-): boolean {
-  return items.some(
-    (it) =>
-      normalisasiAkun(it.accountCode ?? it.no_akun ?? "") === AKUN_PDP &&
-      (Number(it.debit) || 0) > 0
-  );
-}
-
 /**
  * Helper: Update saldo akun berdasarkan posisi normal
  */
@@ -107,18 +104,15 @@ async function applySaldoAkun(
   noAkun: string,
   debit: number,
   kredit: number,
-  isRevert: boolean = false,
-  lawanPdp: boolean = false
+  isRevert: boolean = false
 ) {
-  const normalDebit = isNormalDebit(noAkun);
-
   let netDelta: number;
 
-  if (lawanPdp) {
-    // Lawan POS PDP: Kredit selalu menambah saldo.
-    // Debit (jika ada) tetap mengikuti aturan normal akun.
-    netDelta = kredit + (normalDebit ? debit : -debit);
+  if (SELALU_TAMBAH.has(normalisasiAkun(noAkun))) {
+    // Debit maupun Kredit sama-sama menambah saldo
+    netDelta = debit + kredit;
   } else {
+    const normalDebit = isNormalDebit(noAkun);
     netDelta = normalDebit ? debit - kredit : kredit - debit;
   }
 
@@ -1147,55 +1141,63 @@ export async function deleteJurnalByHeader(jurnalId: number) {
 
     /**
      * AMBIL ITEM
+     * (kolom id & keterangan ditambahkan untuk snapshot activity log)
      */
     const [items]: any = await connection.query(
       `SELECT
+         id,
          no_akun,
          debit,
-         kredit
+         kredit,
+         keterangan
        FROM tb_jurnal_item
-       WHERE jurnal_id = ?`,
+       WHERE jurnal_id = ?
+       ORDER BY id ASC`,
       [jurnalId]
     );
 
     /**
      * AMBIL HEADER + RELASI
+     * (tanggal diformat di SQL supaya tidak bergeser zona waktu di log)
      */
     const [jurnalHeader]: any = await connection.query(
       `SELECT
+         id,
+         DATE_FORMAT(tanggal, '%Y-%m-%d') AS tanggal,
+         no_registrasi,
+         no_referensi,
          invoice_id,
-         po_id
+         po_id,
+         penerima_id,
+         pemohon_id,
+         keterangan
        FROM tb_jurnal
        WHERE id = ?`,
       [jurnalId]
     );
 
-    invoiceIdToUpdate =
-      jurnalHeader.length > 0 && jurnalHeader[0].invoice_id
-        ? Number(jurnalHeader[0].invoice_id)
-        : null;
+    if (!jurnalHeader || jurnalHeader.length === 0) {
+      throw new Error("Jurnal tidak ditemukan");
+    }
 
-    poIdToUpdate =
-      jurnalHeader.length > 0 && jurnalHeader[0].po_id
-        ? Number(jurnalHeader[0].po_id)
-        : null;
+    invoiceIdToUpdate = jurnalHeader[0].invoice_id
+      ? Number(jurnalHeader[0].invoice_id)
+      : null;
+
+    poIdToUpdate = jurnalHeader[0].po_id
+      ? Number(jurnalHeader[0].po_id)
+      : null;
 
     /**
      * REVERSAL SALDO
      */
-    const adaPdpDebit = jurnalPdpDebit(items);
-
     for (const item of items) {
-      const isLawanPdp =
-        adaPdpDebit && normalisasiAkun(item.no_akun) !== AKUN_PDP;
-
       await applySaldoAkun(
         connection,
         item.no_akun,
         Number(item.debit) || 0,
         Number(item.kredit) || 0,
-        true,
-        isLawanPdp
+        true
       );
     }
 
@@ -1364,6 +1366,19 @@ export async function deleteJurnalByHeader(jurnalId: number) {
       await syncPembayaranPO(connection, poIdToUpdate);
     }
 
+    /**
+     * ACTIVITY LOG
+     * Dicatat di transaksi yang sama: kalau rollback, log ikut batal.
+     */
+    await catatActivityLog(connection, {
+      aksi: "DELETE",
+      recordId: jurnalId,
+      noRegistrasi: jurnalHeader[0].no_registrasi,
+      dataSebelum: { header: jurnalHeader[0], items },
+      keterangan: `Jurnal ${jurnalHeader[0].no_registrasi} dihapus`,
+      ...(await getLogUser()),
+    });
+
     await connection.commit();
 
     /**
@@ -1480,7 +1495,8 @@ export async function createJurnalUmum(payload: JurnalPayload) {
       VALUES (?, ?, ?, ?, ?)
     `;
 
-    const adaPdpDebit = jurnalPdpDebit(payload.items);
+    // Item yang benar-benar tersimpan (baris 0/0 dilewati), untuk activity log.
+    const itemsTersimpan: JurnalItemPayload[] = [];
 
     for (const item of payload.items) {
       const debitVal = Number(item.debit) || 0;
@@ -1499,18 +1515,40 @@ export async function createJurnalUmum(payload: JurnalPayload) {
         item.keterangan || "",
       ]);
 
-      const isLawanPdp =
-        adaPdpDebit && normalisasiAkun(item.accountCode) !== AKUN_PDP;
-
       await applySaldoAkun(
         connection,
         item.accountCode,
         debitVal,
         kreditVal,
-        false,
-        isLawanPdp
+        false
       );
+
+      itemsTersimpan.push({
+        accountCode: item.accountCode,
+        debit: debitVal,
+        kredit: kreditVal,
+        keterangan: item.keterangan || "",
+      });
     }
+
+    /**
+     * ACTIVITY LOG
+     */
+    await catatActivityLog(connection, {
+      aksi: payload.logAksi ?? "CREATE",
+      recordId: jurnalId,
+      noRegistrasi: payload.noRegistrasi,
+      dataSesudah: {
+        tanggal: payload.tanggal,
+        noReferensi: payload.noReferensi,
+        penerimaId: payload.penerimaId ?? null,
+        pemohonId: payload.pemohonId ?? null,
+        keterangan: payload.keterangan,
+        items: itemsTersimpan,
+      },
+      keterangan: `Jurnal ${payload.noRegistrasi} dibuat`,
+      ...(await getLogUser()),
+    });
 
     await connection.commit();
 
@@ -1816,7 +1854,8 @@ export async function createJurnalDenganReferensiInvoiceOnly(
       VALUES (?, ?, ?, ?, ?)
     `;
 
-    const adaPdpDebit = jurnalPdpDebit(payload.items);
+    // Item yang benar-benar tersimpan (baris 0/0 dilewati), untuk activity log.
+    const itemsTersimpan: JurnalItemPayload[] = [];
 
     for (const item of payload.items) {
       const debitVal = Number(item.debit) || 0;
@@ -1835,18 +1874,51 @@ export async function createJurnalDenganReferensiInvoiceOnly(
         item.keterangan || "",
       ]);
 
-      const isLawanPdp =
-        adaPdpDebit && normalisasiAkun(item.accountCode) !== AKUN_PDP;
-
       await applySaldoAkun(
         connection,
         item.accountCode,
         debitVal,
         kreditVal,
-        false,
-        isLawanPdp
+        false
       );
+
+      itemsTersimpan.push({
+        accountCode: item.accountCode,
+        debit: debitVal,
+        kredit: kreditVal,
+        keterangan: item.keterangan || "",
+      });
     }
+
+    /**
+     * ========================================================
+     * ACTIVITY LOG
+     * ========================================================
+     * Dicatat sekali di sini, sebelum cabang invoice / PO,
+     * supaya semua jalur commit di bawah otomatis tercakup.
+     */
+    await catatActivityLog(connection, {
+      aksi: payload.logAksi ?? "CREATE",
+      recordId: jurnalId,
+      noRegistrasi: payload.noRegistrasi,
+      dataSesudah: {
+        tanggal: payload.tanggal,
+        noReferensi: payload.noReferensi,
+        referensi: {
+          jenis: lookup.found, // "invoice" | "po"
+          id: refId,
+          nomor: refNomor,
+          isPembayaran,
+          netBayar,
+        },
+        penerimaId: payload.penerimaId ?? null,
+        pemohonId: payload.pemohonId ?? null,
+        keterangan: payload.keterangan,
+        items: itemsTersimpan,
+      },
+      keterangan: `Jurnal ${payload.noRegistrasi} dibuat (ref ${lookup.found} ${refNomor})`,
+      ...(await getLogUser()),
+    });
 
     /**
      * ========================================================

@@ -15,6 +15,7 @@ import type {
     ImportPreviewRow,
     ImportPreviewResult,
 } from "@/app/actions/import-jurnal.types";
+import { catatActivityLog, getLogUser } from "@/lib/activityLog";
 
 /* ============================================================
  * MAPPING REKENING -> AKUN KAS/BANK
@@ -1408,6 +1409,8 @@ export async function commitImportJurnal(rows: ImportPreviewRow[]) {
                             ? "Import Pengeluaran (CO)"
                             : "Import Petty Cash (KK)"),
                 items,
+                // Supaya activity log mencatat aksi IMPORT, bukan CREATE.
+                logAksi: "IMPORT" as const,
             };
 
             const result =
@@ -1437,6 +1440,20 @@ export async function commitImportJurnal(rows: ImportPreviewRow[]) {
             hasil.pesanGagal.push(`${firstRow.noRegistrasi}: ${pesan}`);
         }
     }
+
+    // Log ringkasan satu kali import (di luar transaksi jurnal, pakai pool).
+    await catatActivityLog(db, {
+        aksi: "IMPORT",
+        modul: "jurnal-import",
+        dataSesudah: {
+            berhasil: hasil.berhasil,
+            duplikat: hasil.duplikat,
+            gagal: hasil.gagal,
+            pesanGagal: hasil.pesanGagal.slice(0, 50),
+        },
+        keterangan: `Import selesai. Berhasil ${hasil.berhasil}, duplikat ${hasil.duplikat}, gagal ${hasil.gagal}`,
+        ...(await getLogUser()),
+    });
 
     revalidatePath("/dashboard/finance/pos/jurnal");
     revalidatePath("/dashboard/finance/riwayat");
