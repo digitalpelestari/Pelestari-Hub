@@ -199,6 +199,21 @@ export default function ImportJurnalPage() {
     )
   }
 
+  // Sel Penerima (dengan badge "baru") dipakai bersama oleh CI/CO dan KK.
+  const renderPenerima = (row: ImportPreviewRow) => (
+    <TableCell className="text-xs">
+      {row.namaPihak || "-"}
+      {row.isPihakBaru && row.namaPihak && (
+        <Badge
+          variant="outline"
+          className="ml-1 border-blue-200 bg-blue-50 text-[10px] text-blue-600"
+        >
+          baru
+        </Badge>
+      )}
+    </TableCell>
+  )
+
   const renderRow = (row: ImportPreviewRow) => (
     <TableRow key={row.rowKey} className={rowClass(row)}>
       <TableCell className="font-mono text-xs whitespace-nowrap">
@@ -232,17 +247,7 @@ export default function ImportJurnalPage() {
           </span>
         )}
       </TableCell>
-      <TableCell className="text-xs">
-        {row.namaPihak}
-        {row.isPihakBaru && row.namaPihak && (
-          <Badge
-            variant="outline"
-            className="ml-1 border-blue-200 bg-blue-50 text-[10px] text-blue-600"
-          >
-            baru
-          </Badge>
-        )}
-      </TableCell>
+      {renderPenerima(row)}
       <TableCell className="text-xs">{row.namaPemohon || "-"}</TableCell>
       <TableCell className="text-right font-mono text-xs">
         {new Intl.NumberFormat("id-ID").format(row.nominal)}
@@ -542,7 +547,7 @@ export default function ImportJurnalPage() {
           </div>
 
           <div className="overflow-x-auto">
-            <Table className="min-w-[850px]">
+            <Table className="min-w-[1050px]">
               <TableHeader>
                 <TableRow className="text-[11px] text-zinc-500 uppercase">
                   <TableHead>No. Registrasi</TableHead>
@@ -550,6 +555,8 @@ export default function ImportJurnalPage() {
                   <TableHead>Kas</TableHead>
                   <TableHead>Akun Beban</TableHead>
                   <TableHead>Kelompok Biaya</TableHead>
+                  <TableHead>Penerima</TableHead>
+                  <TableHead>Pemohon</TableHead>
                   <TableHead>Keterangan</TableHead>
                   <TableHead className="text-right">Kredit</TableHead>
                   <TableHead>Status</TableHead>
@@ -585,6 +592,12 @@ export default function ImportJurnalPage() {
 
                     <TableCell className="text-xs">
                       {row.teksSumberLawan || "-"}
+                    </TableCell>
+
+                    {renderPenerima(row)}
+
+                    <TableCell className="text-xs">
+                      {row.namaPemohon || "-"}
                     </TableCell>
 
                     <TableCell className="text-xs">
