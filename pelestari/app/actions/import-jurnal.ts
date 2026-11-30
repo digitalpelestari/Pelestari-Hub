@@ -1004,6 +1004,28 @@ export async function previewImportJurnal(
                 getCellValue(row, headerMap, "Kredit")
             );
 
+            // Penerima & Pemohon petty cash.
+            // Tambahkan alias header lain di sini bila nama kolom di Excel berbeda.
+            const penerima = toText(
+                getCellValue(
+                    row,
+                    headerMap,
+                    "Penerima",
+                    "Nama Penerima",
+                    "Diterima Oleh"
+                )
+            );
+
+            const pemohon = toText(
+                getCellValue(
+                    row,
+                    headerMap,
+                    "Pemohon",
+                    "Nama Pemohon",
+                    "User"
+                )
+            );
+
             // Petty cash: akun dicari di dalam kelompok yang cocok persis.
             const akun = cariAkunBeban(
                 kelompokBiaya,
@@ -1035,9 +1057,11 @@ export async function previewImportJurnal(
                 rekeningExcel: "Kas Kecil",
                 noAkunKasBank: AKUN_KAS_KECIL,
                 skorMatchRekening: 1,
-                namaPihak: "",
-                isPihakBaru: false,
-                namaPemohon: "",
+                namaPihak: penerima,
+                isPihakBaru: penerima
+                    ? !penerimaSet.has(penerima.toLowerCase())
+                    : false,
+                namaPemohon: pemohon,
                 teksSumberLawan: kelompokBiaya,
                 noAkunLawan,
                 namaAkunLawan,
@@ -1281,20 +1305,21 @@ export async function commitImportJurnal(rows: ImportPreviewRow[]) {
                 }
             }
 
-            // Untuk CO, ambil nilai pertama yang terisi dalam grup
+            // Untuk CO dan KK, ambil nilai pertama yang terisi dalam grup
             // (Penerima / Pemohon / Keterangan biasanya hanya ada di baris pertama).
             const ambilPertama = (f: (r: ImportPreviewRow) => string | undefined | null) =>
                 groupRows.map(f).find((v) => (v ?? "").trim() !== "") ?? "";
 
-            const namaPihak =
-                firstRow.jenis === "CO"
-                    ? ambilPertama((r) => r.namaPihak)
-                    : firstRow.namaPihak;
+            const ambilDariGrup =
+                firstRow.jenis === "CO" || firstRow.jenis === "KK";
 
-            const namaPemohon =
-                firstRow.jenis === "CO"
-                    ? ambilPertama((r) => r.namaPemohon)
-                    : firstRow.namaPemohon;
+            const namaPihak = ambilDariGrup
+                ? ambilPertama((r) => r.namaPihak)
+                : firstRow.namaPihak;
+
+            const namaPemohon = ambilDariGrup
+                ? ambilPertama((r) => r.namaPemohon)
+                : firstRow.namaPemohon;
 
             const keteranganJurnal =
                 firstRow.jenis === "CO"
@@ -1303,10 +1328,9 @@ export async function commitImportJurnal(rows: ImportPreviewRow[]) {
 
             const penerimaId = await resolvePihakId(namaPihak);
 
-            const pemohonId =
-                firstRow.jenis === "CI" || firstRow.jenis === "CO"
-                    ? await resolvePemohonId(namaPemohon)
-                    : null;
+            // resolvePemohonId mengembalikan null bila nama kosong,
+            // jadi aman dipakai untuk semua jenis (CI, CO, KK).
+            const pemohonId = await resolvePemohonId(namaPemohon);
 
             const items: any[] = [];
             let totalNominal = 0;
