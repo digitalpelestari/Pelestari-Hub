@@ -354,8 +354,8 @@ export async function exportJurnalToExcel(
     const infoTanggal =
       startDate && endDate
         ? `${new Date(startDate).toLocaleDateString("id-ID")} s/d ${new Date(
-            endDate
-          ).toLocaleDateString("id-ID")}`
+          endDate
+        ).toLocaleDateString("id-ID")}`
         : "Semua Periode";
 
     subtitleCell.value =
@@ -626,7 +626,7 @@ export async function exportJurnalToExcel(
           worksheet.mergeCells(`B${internalScanIdx}:B${subEnd}`);
           worksheet.mergeCells(`C${internalScanIdx}:C${subEnd}`);
           worksheet.mergeCells(`D${internalScanIdx}:D${subEnd}`);
-        } catch (e) {}
+        } catch (e) { }
       }
 
       internalScanIdx++;
@@ -841,12 +841,12 @@ export async function getJurnalList(
      * Format: BK_001/11/26 -> prefix_nomor/bulan/tahun
      */
     const SORT_MODES: Record<string, { prefix: string; dir: "ASC" | "DESC" }> =
-      {
-        BK_ASC: { prefix: "BK_", dir: "ASC" },
-        BK_DESC: { prefix: "BK_", dir: "DESC" },
-        BD_ASC: { prefix: "BD_", dir: "ASC" },
-        BD_DESC: { prefix: "BD_", dir: "DESC" },
-      };
+    {
+      BK_ASC: { prefix: "BK_", dir: "ASC" },
+      BK_DESC: { prefix: "BK_", dir: "DESC" },
+      BD_ASC: { prefix: "BD_", dir: "ASC" },
+      BD_DESC: { prefix: "BD_", dir: "DESC" },
+    };
 
     const activeSort = sortMode ? SORT_MODES[sortMode] : undefined;
 
@@ -1337,8 +1337,8 @@ export async function deleteJurnalByHeader(jurnalId: number) {
           totalBayar >= totalInv
             ? "Lunas"
             : totalBayar > 0
-            ? "Sebagian"
-            : "Belum Lunas";
+              ? "Sebagian"
+              : "Belum Lunas";
 
         await connection.query(
           `UPDATE tb_invoice
@@ -1414,6 +1414,394 @@ export async function deleteJurnalByHeader(jurnalId: number) {
       success: false,
       message:
         error instanceof Error ? error.message : "Gagal menghapus transaksi",
+    };
+  } finally {
+    connection.release();
+  }
+}
+
+/**
+ * ============================================================
+ * BULK DELETE JURNAL
+ * ============================================================
+ *
+ * Perilaku:
+ *  - Satu transaksi database: kalau ada yang gagal, SEMUA batal
+ *    (saldo tidak pernah setengah berubah).
+ *  - Saldo akun dipulihkan memakai applySaldoAkun(..., isRevert=true),
+ *    jadi aturan saldo normal, kredit-normal override (Utang Pajak dst.)
+ *    dan SELALU_TAMBAH (81200) otomatis ikut.
+ *  - Reversal saldo dijumlahkan per akun lalu di-update sekali per akun
+ *    (lebih cepat dan urutan lock konsisten).
+ *  - Invoice dan PO yang terkait disinkronkan SETELAH semua jurnal
+ *    terhapus, sekali per invoice / PO.
+ */
+
+const MAKS_BULK_DELETE = 500;
+
+/**
+ * Hitung ulang status pembayaran invoice setelah jurnalnya dihapus.
+ * Logikanya sama dengan yang ada di deleteJurnalByHeader.
+ */
+async function sinkronkanInvoiceSetelahHapus(
+  connection: any,
+  invoiceId: number
+) {
+  const [remainingJurnals]: any = await connection.query(
+    `SELECT COUNT(*) AS count
+     FROM tb_jurnal
+     WHERE invoice_id = ?`,
+    [invoiceId]
+  );
+
+  const remainingCount = Number(remainingJurnals[0]?.count) || 0;
+
+  // Tidak ada jurnal invoice lagi: invoice ikut dihapus.
+  if (remainingCount === 0) {
+    await connection.query(
+      `DELETE FROM tb_invoice
+       WHERE id = ?`,
+      [invoiceId]
+    );
+
+    return;
+  }
+
+  const [remainingJurnalsDetail]: any = await connection.query(
+    `SELECT
+       j.id,
+       j.tanggal,
+       i.no_akun,
+       i.debit,
+       i.kredit
+     FROM tb_jurnal j
+     INNER JOIN tb_jurnal_item i
+       ON i.jurnal_id = j.id
+     WHERE j.invoice_id = ?
+     ORDER BY
+       j.tanggal ASC,
+       j.id ASC`,
+    [invoiceId]
+  );
+
+  const [piutangRows]: any = await connection.query(
+    `SELECT
+       a.no_akun
+     FROM tb_akun a
+     JOIN tb_kelompok_biaya k
+       ON a.kelompok_biaya_id = k.id
+     WHERE
+       k.kelompok_biaya LIKE '%PIUTANG%'
+       AND a.is_aktif = 1`
+  );
+
+  const piutangAccounts = new Set<string>(
+    (piutangRows || []).map((r: any) => String(r.no_akun))
+  );
+
+  const jurnalMap = new Map<number, any[]>();
+
+  for (const row of remainingJurnalsDetail) {
+    if (!jurnalMap.has(row.id)) {
+      jurnalMap.set(row.id, []);
+    }
+
+    jurnalMap.get(row.id)!.push(row);
+  }
+
+  let bayar1 = 0;
+  let tglBayar1: string | null = null;
+
+  let bayar2 = 0;
+  let tglBayar2: string | null = null;
+
+  let isFirstPayment = true;
+
+  for (const [, jurnalItems] of jurnalMap) {
+    let piutangDebit = 0;
+    let piutangKredit = 0;
+
+    for (const item of jurnalItems) {
+      if (piutangAccounts.has(String(item.no_akun))) {
+        piutangDebit += Number(item.debit) || 0;
+        piutangKredit += Number(item.kredit) || 0;
+      }
+    }
+
+    const netBayar = piutangKredit - piutangDebit;
+
+    if (netBayar <= 0) {
+      continue;
+    }
+
+    if (isFirstPayment) {
+      bayar1 = netBayar;
+      tglBayar1 = jurnalItems[0].tanggal;
+      isFirstPayment = false;
+    } else {
+      bayar2 += netBayar;
+      tglBayar2 = jurnalItems[0].tanggal;
+    }
+  }
+
+  const [invoiceRows]: any = await connection.query(
+    `SELECT total
+     FROM tb_invoice
+     WHERE id = ?`,
+    [invoiceId]
+  );
+
+  const totalInv = Number(invoiceRows[0]?.total) || 0;
+
+  const totalBayar = bayar1 + bayar2;
+
+  const newStatus =
+    totalBayar >= totalInv
+      ? "Lunas"
+      : totalBayar > 0
+        ? "Sebagian"
+        : "Belum Lunas";
+
+  await connection.query(
+    `UPDATE tb_invoice
+     SET
+       bayar_1 = ?,
+       bayar_2 = ?,
+       tanggal_bayar_1 = ?,
+       tanggal_bayar_2 = ?,
+       status = ?
+     WHERE id = ?`,
+    [bayar1, bayar2, tglBayar1, tglBayar2, newStatus, invoiceId]
+  );
+}
+
+export async function deleteJurnalBulk(jurnalIds: number[]) {
+  const ids = [
+    ...new Set(
+      (Array.isArray(jurnalIds) ? jurnalIds : [])
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n > 0)
+    ),
+  ];
+
+  if (ids.length === 0) {
+    return {
+      success: false,
+      message: "Tidak ada jurnal yang dipilih.",
+      dihapus: 0,
+      dilewati: 0,
+    };
+  }
+
+  if (ids.length > MAKS_BULK_DELETE) {
+    return {
+      success: false,
+      message: `Maksimal ${MAKS_BULK_DELETE} jurnal per sekali hapus.`,
+      dihapus: 0,
+      dilewati: 0,
+    };
+  }
+
+  const connection = await db.getConnection();
+
+  const invoiceIds = new Set<number>();
+  const poIds = new Set<number>();
+
+  try {
+    await connection.beginTransaction();
+
+    const placeholders = ids.map(() => "?").join(",");
+
+    /**
+     * HEADER (dikunci supaya tidak dihapus / diubah proses lain
+     * selagi transaksi berjalan)
+     */
+    const [headers]: any = await connection.query(
+      `SELECT
+         id,
+         DATE_FORMAT(tanggal, '%Y-%m-%d') AS tanggal,
+         no_registrasi,
+         no_referensi,
+         invoice_id,
+         po_id,
+         penerima_id,
+         pemohon_id,
+         keterangan
+       FROM tb_jurnal
+       WHERE id IN (${placeholders})
+       ORDER BY id ASC
+       FOR UPDATE`,
+      ids
+    );
+
+    if (!headers || headers.length === 0) {
+      await connection.rollback();
+
+      return {
+        success: false,
+        message: "Jurnal yang dipilih tidak ditemukan (mungkin sudah dihapus).",
+        dihapus: 0,
+        dilewati: ids.length,
+      };
+    }
+
+    const idsAda: number[] = headers.map((h: any) => Number(h.id));
+    const placeholdersAda = idsAda.map(() => "?").join(",");
+
+    /**
+     * ITEM seluruh jurnal sekaligus
+     */
+    const [allItems]: any = await connection.query(
+      `SELECT
+         id,
+         jurnal_id,
+         no_akun,
+         debit,
+         kredit,
+         keterangan
+       FROM tb_jurnal_item
+       WHERE jurnal_id IN (${placeholdersAda})
+       ORDER BY id ASC`,
+      idsAda
+    );
+
+    const itemsMap = new Map<number, any[]>();
+
+    for (const item of allItems) {
+      const jid = Number(item.jurnal_id);
+
+      if (!itemsMap.has(jid)) {
+        itemsMap.set(jid, []);
+      }
+
+      itemsMap.get(jid)!.push(item);
+    }
+
+    /**
+     * REVERSAL SALDO
+     * Dijumlahkan per akun. Aman karena perhitungan saldo linear
+     * terhadap debit dan kredit (termasuk akun SELALU_TAMBAH).
+     */
+    const totalPerAkun = new Map<string, { debit: number; kredit: number }>();
+
+    for (const item of allItems) {
+      const kode = String(item.no_akun);
+
+      const agg = totalPerAkun.get(kode) ?? { debit: 0, kredit: 0 };
+
+      agg.debit += Number(item.debit) || 0;
+      agg.kredit += Number(item.kredit) || 0;
+
+      totalPerAkun.set(kode, agg);
+    }
+
+    // Urut berdasarkan kode akun agar urutan lock konsisten.
+    const kodeAkunUrut = [...totalPerAkun.keys()].sort();
+
+    for (const kode of kodeAkunUrut) {
+      const agg = totalPerAkun.get(kode)!;
+
+      await applySaldoAkun(connection, kode, agg.debit, agg.kredit, true);
+    }
+
+    /**
+     * KUMPULKAN INVOICE / PO TERKAIT + ACTIVITY LOG
+     */
+    const logUser = await getLogUser();
+
+    for (const header of headers) {
+      if (header.invoice_id) {
+        invoiceIds.add(Number(header.invoice_id));
+      }
+
+      if (header.po_id) {
+        poIds.add(Number(header.po_id));
+      }
+
+      await catatActivityLog(connection, {
+        aksi: "DELETE",
+        recordId: Number(header.id),
+        noRegistrasi: header.no_registrasi,
+        dataSebelum: {
+          header,
+          items: itemsMap.get(Number(header.id)) || [],
+        },
+        keterangan: `Jurnal ${header.no_registrasi} dihapus (hapus massal)`,
+        ...logUser,
+      });
+    }
+
+    /**
+     * HAPUS ITEM, LALU HEADER
+     */
+    await connection.query(
+      `DELETE FROM tb_jurnal_item
+       WHERE jurnal_id IN (${placeholdersAda})`,
+      idsAda
+    );
+
+    await connection.query(
+      `DELETE FROM tb_jurnal
+       WHERE id IN (${placeholdersAda})`,
+      idsAda
+    );
+
+    /**
+     * SINKRONISASI INVOICE & PO
+     * Setelah SEMUA jurnal terhapus, sekali per invoice / PO.
+     */
+    for (const invoiceId of invoiceIds) {
+      await sinkronkanInvoiceSetelahHapus(connection, invoiceId);
+    }
+
+    for (const poId of poIds) {
+      await syncPembayaranPO(connection, poId);
+    }
+
+    await connection.commit();
+
+    revalidatePath("/dashboard/finance/pos/jurnal");
+    revalidatePath("/dashboard/finance/riwayat");
+
+    if (invoiceIds.size > 0) {
+      revalidatePath("/dashboard/finance/invoices");
+
+      for (const invoiceId of invoiceIds) {
+        revalidatePath(`/dashboard/finance/invoices/${invoiceId}`);
+      }
+    }
+
+    if (poIds.size > 0) {
+      revalidatePath("/dashboard/ga/purchase-order");
+      revalidatePath("/dashboard/finance/pos/kasir");
+    }
+
+    const dihapus = headers.length;
+    const dilewati = ids.length - dihapus;
+
+    return {
+      success: true,
+      message:
+        `${dihapus} jurnal berhasil dihapus & saldo master dipulihkan.` +
+        (dilewati > 0
+          ? ` ${dilewati} jurnal dilewati karena sudah tidak ada.`
+          : ""),
+      dihapus,
+      dilewati,
+    };
+  } catch (error) {
+    await connection.rollback();
+
+    console.error("ERROR deleteJurnalBulk:", error);
+
+    return {
+      success: false,
+      message:
+        error instanceof Error
+          ? `Hapus massal dibatalkan, tidak ada data yang berubah: ${error.message}`
+          : "Hapus massal dibatalkan, tidak ada data yang berubah.",
+      dihapus: 0,
+      dilewati: 0,
     };
   } finally {
     connection.release();
@@ -1709,21 +2097,21 @@ export async function createJurnalDenganReferensiInvoiceOnly(
     const [targetRows]: any =
       lookup.found === "invoice"
         ? await connection.query(
-            `SELECT no_akun
+          `SELECT no_akun
              FROM tb_akun
              WHERE no_akun = ?
                AND is_aktif = 1`,
-            ["12100"]
-          )
+          ["12100"]
+        )
         : await connection.query(
-            `SELECT a.no_akun
+          `SELECT a.no_akun
              FROM tb_akun a
              JOIN tb_kelompok_biaya k
                ON a.kelompok_biaya_id = k.id
              WHERE k.kelompok_biaya LIKE ?
                AND a.is_aktif = 1`,
-            [`%${targetAkunKeyword}%`]
-          );
+          [`%${targetAkunKeyword}%`]
+        );
 
     const targetAccounts = new Set<string>(
       (targetRows || []).map((r: any) => String(r.no_akun))
