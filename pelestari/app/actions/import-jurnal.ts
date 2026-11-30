@@ -7,10 +7,6 @@ import {
     createJurnalUmum,
     createJurnalDenganReferensiInvoiceOnly,
 } from "@/app/actions/jurnal";
-import {
-    findBestMatch,
-    FuzzyCandidate,
-} from "@/lib/fuzzyMatch";
 import type {
     ImportPreviewRow,
     ImportPreviewResult,
@@ -332,8 +328,12 @@ function resolveAkunPiutang(
  *
  * Nama akun yang sama ada di banyak kelompok (ATK, Ekspedisi,
  * Kendaraan dan Transportasi), jadi akun dicari DI DALAM kelompok
- * yang cocok. Tidak ada fallback "ambil yang pertama": kalau tidak
- * cocok, baris dilewati.
+ * yang cocok.
+ *
+ * PENCOCOKAN HARUS PERSIS (fuzzy / includes dimatikan). Perbedaan
+ * huruf besar/kecil dan spasi ganda masih ditoleransi lewat norm().
+ * Kalau kelompok atau jenis biaya tidak sama dengan sistem, hasilnya
+ * null dan baris dilewati.
  * ============================================================ */
 
 const norm = (s: unknown) =>
@@ -343,105 +343,37 @@ function cariAkunBeban(
     kelompokBiaya: string,
     jenisBiaya: string,
     kelompokRows: any[],
-    akunRows: any[],
-    kandidatKelompok: FuzzyCandidate<any>[]
+    akunRows: any[]
 ): { noAkun: string; namaAkun: string; skor: number } | null {
     const namaAkunCari = jenisBiaya || "";
 
     if (!namaAkunCari) return null;
 
-    // 1) Tentukan kelompok: exact -> fuzzy -> includes
     const kn = norm(kelompokBiaya);
 
-    let kelompok: any =
+    // Kelompok biaya wajib terisi dan sama persis.
+    if (!kn) return null;
+
+    const kelompok =
         kelompokRows.find((k: any) => norm(k?.kelompok_biaya) === kn) ?? null;
 
-    if (!kelompok && kn) {
-        const m: any = findBestMatch(
-            kelompokBiaya,
-            kandidatKelompok,
-            0.30,
-            0.05
-        );
-        kelompok = m?.item ?? null;
-    }
+    if (!kelompok) return null;
 
-    if (!kelompok && kn) {
-        kelompok =
-            kelompokRows.find((k: any) => {
-                const n = norm(k?.kelompok_biaya);
-                return n && (n.includes(kn) || kn.includes(n));
-            }) ?? null;
-    }
+    // Jenis biaya wajib sama persis di dalam kelompok tersebut.
+    const an = norm(namaAkunCari);
 
-    // 2) Cari akun di dalam kelompok itu: exact -> fuzzy -> includes
-    if (kelompok) {
-        const target = norm(kelompok.kelompok_biaya);
-
-        const dalamKelompok = akunRows.filter(
-            (a: any) => norm(a?.nama_kelompok) === target
-        );
-
-        const an = norm(namaAkunCari);
-
-        const persis = dalamKelompok.find(
-            (a: any) => norm(a?.nama_akun) === an
-        );
-
-        if (persis) {
-            return {
-                noAkun: String(persis.no_akun),
-                namaAkun: persis.nama_akun,
-                skor: 1,
-            };
-        }
-
-        const fuzzy: any = findBestMatch(
-            namaAkunCari,
-            dalamKelompok.map((a: any) => ({
-                item: a,
-                label: a.nama_akun || "",
-            })),
-            0.30,
-            0.05
-        );
-
-        if (fuzzy?.item) {
-            return {
-                noAkun: String(fuzzy.item.no_akun),
-                namaAkun: fuzzy.item.nama_akun,
-                skor: Number((fuzzy.score ?? 0.5).toFixed(2)),
-            };
-        }
-
-        const mengandung = dalamKelompok.find((a: any) => {
-            const n = norm(a?.nama_akun);
-            return n && (n.includes(an) || an.includes(n));
-        });
-
-        if (mengandung) {
-            return {
-                noAkun: String(mengandung.no_akun),
-                namaAkun: mengandung.nama_akun,
-                skor: 0.7,
-            };
-        }
-    }
-
-    // 3) Cadangan: nama akun unik di seluruh COA
-    const samaNama = akunRows.filter(
-        (a: any) => norm(a?.nama_akun) === norm(namaAkunCari)
+    const persis = akunRows.find(
+        (a: any) =>
+            norm(a?.nama_kelompok) === kn && norm(a?.nama_akun) === an
     );
 
-    if (samaNama.length === 1) {
-        return {
-            noAkun: String(samaNama[0].no_akun),
-            namaAkun: samaNama[0].nama_akun,
-            skor: 0.8,
-        };
-    }
+    if (!persis) return null;
 
-    return null;
+    return {
+        noAkun: String(persis.no_akun),
+        namaAkun: persis.nama_akun,
+        skor: 1,
+    };
 }
 
 /* ============================================================
@@ -662,12 +594,6 @@ export async function previewImportJurnal(
                 String(p.nama_penerima).trim().toLowerCase()
             )
         );
-
-        const kandidatKelompok: FuzzyCandidate<any>[] =
-            kelompokRows.map((k: any) => ({
-                item: k,
-                label: k.kelompok_biaya,
-            }));
 
         // Klasifikasi semua baris dari semua sheet berdasarkan prefix register.
         const barisPerJenis = collectRowsByRegisterPrefix(workbook);
@@ -928,9 +854,9 @@ export async function previewImportJurnal(
             const noAkunKasBank =
                 REKENING_MAPPING[rekeningExcel.toLowerCase()] || null;
 
-            // Akun dicari di dalam kelompok yang cocok, tanpa fallback
-            // "ambil yang pertama". Error pencocokan hanya menggagalkan
-            // baris ini (akun kosong -> baris dilewati), bukan seluruh preview.
+            // Akun dicari di dalam kelompok yang cocok PERSIS. Kalau kelompok
+            // atau jenis biaya tidak sama dengan sistem -> akun kosong ->
+            // baris dilewati.
             let noAkunLawan: string | null = null;
             let namaAkunLawan: string | null = null;
             let skorMatchLawan: number | null = null;
@@ -948,8 +874,7 @@ export async function previewImportJurnal(
                         kelompokBiaya,
                         jenisBiaya,
                         kelompokRows,
-                        akunRows,
-                        kandidatKelompok
+                        akunRows
                     );
 
                     noAkunLawan = akun?.noAkun ?? null;
@@ -1079,13 +1004,12 @@ export async function previewImportJurnal(
                 getCellValue(row, headerMap, "Kredit")
             );
 
-            // Petty cash: akun dicari di dalam kelompok yang cocok.
+            // Petty cash: akun dicari di dalam kelompok yang cocok persis.
             const akun = cariAkunBeban(
                 kelompokBiaya,
                 jenisBiaya,
                 kelompokRows,
-                akunRows,
-                kandidatKelompok
+                akunRows
             );
 
             let noAkunLawan: string | null = akun?.noAkun ?? null;
