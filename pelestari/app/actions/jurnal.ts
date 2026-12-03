@@ -64,6 +64,9 @@ function isNormalDebit(noAkun: string): boolean {
     "22102", // Utang PPN
     "22103", // Utang PPh Badan
     "22104", // Utang Pasal 4 (2) Sewa Bangunan
+
+    // Akun 98-001 (ditulis tanpa "-" karena sudah lewat normalisasiAkun)
+    "98001",
   ]);
 
   // Akun yang diperlakukan debit-normal (Debit = bertambah, Kredit = berkurang)

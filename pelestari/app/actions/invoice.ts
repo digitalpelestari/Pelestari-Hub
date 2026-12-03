@@ -22,7 +22,8 @@ function isNormalDebit(noAkun: string): boolean {
     akun === "41001" || // Pendapatan Pelatihan
     akun === "41002" || // Pendapatan Konsultan
     akun === "22102" || // Utang PPN
-    akun === "81100"    // PNBP
+    akun === "81100" || // PNBP
+    akun === "98-001"
   ) {
     return false;
   }
@@ -58,7 +59,8 @@ async function recalculateSaldoAkun(
               '41001',
               '41002',
               '22102',
-              '81100'
+              '81100',
+              '98-001'
             )
               THEN kredit - debit
             ELSE debit - kredit
