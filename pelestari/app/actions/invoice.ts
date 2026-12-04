@@ -61,6 +61,7 @@ async function recalculateSaldoAkun(
               '41002',
               '22102',
               '81100',
+              '3-9000',
               '98-001',
               '98-002'
             )

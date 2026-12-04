@@ -70,15 +70,6 @@ function isNormalDebit(noAkun: string): boolean {
     "98002", // Denda Pegawai
   ]);
 
-  // Akun yang diperlakukan debit-normal (Debit = bertambah, Kredit = berkurang)
-  const DEBIT_NORMAL_OVERRIDE = new Set<string>([
-    "39000", // Ekuitas
-  ]);
-
-  if (DEBIT_NORMAL_OVERRIDE.has(akun)) {
-    return true;
-  }
-
   if (KREDIT_NORMAL_OVERRIDE.has(akun)) {
     return false;
   }
