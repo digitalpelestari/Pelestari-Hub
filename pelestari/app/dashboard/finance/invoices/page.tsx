@@ -26,7 +26,9 @@ import {
   ExternalLink,
   UploadCloud,
   FileCheck,
+  Receipt,
 } from "lucide-react"
+import { NotaKomisiDialog } from "@/components/nota-komisi-dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
@@ -66,11 +68,10 @@ import { uploadFileToR2Action } from "@/app/actions/upload-r2"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import Link from "next/link"
 
-import { InvoicePrint } from "@/components/invoice-print"
+import { cetakInvoice } from "@/lib/cetak-invoice"
 import ExportInvoiceButton from "@/components/ExportInvoiceButton"
 import * as XLSX from "xlsx"
 import { swal } from "@/lib/sweetalert"
-import Swal from "sweetalert2"
 
 export default function InvoiceListPage() {
   const [invoices, setInvoices] = useState<any[]>([])
@@ -89,7 +90,7 @@ export default function InvoiceListPage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [isImporting, setIsImporting] = useState(false)
-  const [printData, setPrintData] = useState<any>(null)
+  const [notaInvoice, setNotaInvoice] = useState<any>(null)
 
   // State penanda proses upload
   const [uploadingFakturId, setUploadingFakturId] = useState<number | null>(
@@ -133,6 +134,10 @@ export default function InvoiceListPage() {
       umur_piutang: inv.umur_piutang || 0,
       file_faktur: inv.file_faktur || null,
       cl: inv.cl || null, // Field CL dari Cloudflare R2
+      nominal_komisi: Number(inv.nominal_komisi) || 0,
+      komisi_dibayar: Number(inv.komisi_dibayar) || 0,
+      status_komisi: inv.status_komisi || null,
+      nomor_nota: inv.nomor_nota || null,
     }))
 
     setInvoices(formattedData)
@@ -144,54 +149,10 @@ export default function InvoiceListPage() {
   }, [])
 
   const handlePrint = async (inv: any) => {
-    const pilihan = await Swal.fire({
-      title: "Pilih Metode Pembayaran",
-      text: "Metode pembayaran yang ditampilkan pada invoice",
-      icon: "question",
-      showDenyButton: true,
-      showCancelButton: true,
-      confirmButtonText: "Rekening Bank",
-      denyButtonText: "Rekening VA",
-      cancelButtonText: "Batal",
-      confirmButtonColor: "#18181b",
-      denyButtonColor: "#0170c0",
-    })
-
-    if (pilihan.isConfirmed) {
-      // Rekening biasa -> langsung print
-      setPrintData({ ...inv, metode_pembayaran: "biasa" })
-      setTimeout(() => {
-        window.print()
-      }, 200)
-      return
-    }
-
-    if (pilihan.isDenied) {
-      // Rekening VA -> minta isi nomor VA dulu, baru print
-      const { value: noVA } = await Swal.fire({
-        title: "Masukkan Nomor Virtual Account",
-        input: "text",
-        inputPlaceholder: "Contoh: 88081234567890",
-        showCancelButton: true,
-        confirmButtonText: "Cetak Invoice",
-        cancelButtonText: "Batal",
-        confirmButtonColor: "#0170c0",
-        inputValidator: (value) => {
-          if (!value) return "Nomor VA wajib diisi"
-        },
-      })
-
-      if (noVA) {
-        setPrintData({
-          ...inv,
-          metode_pembayaran: "va",
-          va_nomor: noVA,
-          va_bank: "BCA",
-        })
-        setTimeout(() => {
-          window.print()
-        }, 200)
-      }
+    try {
+      await cetakInvoice(inv)
+    } catch (err: any) {
+      swal.error("Gagal mencetak invoice: " + (err?.message || ""))
     }
   }
 
@@ -201,7 +162,7 @@ export default function InvoiceListPage() {
       setInvoices((prev) => prev.filter((inv) => inv.id !== id))
       swal.success("Invoice berhasil dihapus!")
     } else {
-      swal.error("Gagal menghapus data: " + (res.message || ""))
+      swal.warning(res.message || "Gagal menghapus invoice.")
     }
   }
 
@@ -471,9 +432,19 @@ export default function InvoiceListPage() {
         </div>
       </div>
 
-      <div className="hidden print:block">
-        {printData && <InvoicePrint data={printData} />}
-      </div>
+      <NotaKomisiDialog
+        open={!!notaInvoice}
+        onOpenChange={(open) => {
+          if (!open) setNotaInvoice(null)
+        }}
+        nomorNota={notaInvoice?.nomor_nota || ""}
+        nomorInvoice={notaInvoice?.nomor_invoice || ""}
+        perusahaan={notaInvoice?.perusahaan_tujuan || ""}
+        tanggal={notaInvoice?.raw_tanggal ? String(notaInvoice.raw_tanggal) : ""}
+        nominalKomisi={Number(notaInvoice?.nominal_komisi) || 0}
+        komisiDibayar={Number(notaInvoice?.komisi_dibayar) || 0}
+        status={notaInvoice?.status_komisi === "Lunas" ? "Lunas" : "Belum Lunas"}
+      />
 
       <div className="space-y-6 print:hidden">
         {/* RESUME CARD PANEL */}
@@ -701,6 +672,9 @@ export default function InvoiceListPage() {
                         Tagihan
                       </TableHead>
                       <TableHead className="w-[150px] border-r font-bold text-zinc-700">
+                        Komisi
+                      </TableHead>
+                      <TableHead className="w-[150px] border-r font-bold text-zinc-700">
                         Sisa Tagihan
                       </TableHead>
                       <TableHead className="w-[120px] border-r text-center font-bold text-zinc-700">
@@ -815,6 +789,21 @@ export default function InvoiceListPage() {
                             {inv.status === "Lunas"
                               ? formatIDR(0)
                               : formatIDR(inv.total_asli)}
+                          </TableCell>
+
+                          {/* KOLOM KOMISI */}
+                          <TableCell className="border-r px-6 py-5 text-right text-[12px] font-black">
+                            {inv.nominal_komisi > 0 ? (
+                              <div className="flex items-center justify-end">
+                                <span className="text-zinc-900">
+                                  {formatIDR(inv.nominal_komisi)}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] font-normal text-zinc-300">
+                                —
+                              </span>
+                            )}
                           </TableCell>
 
                           <TableCell className="border-r bg-rose-50/10 px-6 py-5 text-right text-[12px] font-black text-rose-600 italic">
@@ -937,6 +926,26 @@ export default function InvoiceListPage() {
                                   </button>
                                 )}
                               </div>
+
+                              {/* 3. Nota Komisi (otomatis, hanya jika ada komisi) */}
+                              {inv.nominal_komisi > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setNotaInvoice(inv)}
+                                  className="flex items-center gap-1 text-[9px] font-semibold text-zinc-400 hover:text-zinc-700 hover:underline"
+                                  title={`Lihat Nota Komisi (${inv.status_komisi === "Lunas" ? "Lunas" : "Belum Lunas"})`}
+                                >
+                                  <Receipt className="h-3 w-3" />
+                                  Nota
+                                  <span
+                                    className={`h-1.5 w-1.5 rounded-full ${
+                                      inv.status_komisi === "Lunas"
+                                        ? "bg-emerald-500"
+                                        : "bg-rose-500"
+                                    }`}
+                                  />
+                                </button>
+                              )}
                             </div>
                           </TableCell>
 
@@ -1050,7 +1059,7 @@ export default function InvoiceListPage() {
                     ) : (
                       <TableRow>
                         <TableCell
-                          colSpan={12}
+                          colSpan={13}
                           className="py-24 text-center font-sans text-zinc-400 italic"
                         >
                           Tidak ada data invoice yang ditemukan dalam database.

@@ -28,6 +28,8 @@ import {
 import Link from "next/link"
 import { getInvoiceById, updateInvoice } from "@/app/actions/invoice"
 import { swal } from "@/lib/sweetalert"
+import { nomorNotaDari, statusKomisi, type StatusKomisi } from "@/lib/komisi"
+import { NotaKomisiDialog } from "@/components/nota-komisi-dialog"
 
 function formatDateForInput(value: unknown): string {
   if (!value) return ""
@@ -60,6 +62,12 @@ export default function EditInvoicePage() {
 
   const [loading, setLoading] = useState(true)
   const [updating, setUpdating] = useState(false)
+  const [notaOpen, setNotaOpen] = useState(false)
+  // Data komisi dari server (status dihitung dari jurnal, tidak bisa diubah)
+  const [komisiInfo, setKomisiInfo] = useState<{
+    dibayar: number
+    status: StatusKomisi
+  }>({ dibayar: 0, status: "Belum Lunas" })
 
   const [formData, setFormData] = useState({
     nomor_invoice: "",
@@ -80,8 +88,14 @@ export default function EditInvoicePage() {
     is_pph23: false,
     is_ppn11: false,
     is_pnbp: false,
+    nominal_komisi: 0,
     status: "Belum Lunas",
   })
+
+  const komisiTerkunci = komisiInfo.status === "Lunas"
+  const statusKomisiTampil: StatusKomisi = komisiTerkunci
+    ? "Lunas"
+    : statusKomisi(formData.nominal_komisi, komisiInfo.dibayar)
 
   // 1. Load Data dari Database saat halaman dibuka
   useEffect(() => {
@@ -119,7 +133,12 @@ export default function EditInvoicePage() {
             is_pph23: res.is_pph23 === 1,
             is_ppn11: res.is_ppn11 === 1,
             is_pnbp: res.is_pnbp === 1,
+            nominal_komisi: Math.round(Number(res.nominal_komisi) || 0),
             status: res.status ?? "Belum Lunas",
+          })
+          setKomisiInfo({
+            dibayar: Number(res.komisi_dibayar) || 0,
+            status: res.status_komisi === "Lunas" ? "Lunas" : "Belum Lunas",
           })
         }
       } catch (error) {
@@ -588,6 +607,38 @@ export default function EditInvoicePage() {
               </div>
             </CardContent>
           </Card>
+
+          {/* KOMISI */}
+          <Card className="border-none shadow-sm ring-1 ring-zinc-200">
+            <CardHeader className="border-b bg-zinc-50/50 py-3 text-[10px] font-black tracking-widest text-zinc-400 uppercase">
+              Komisi
+            </CardHeader>
+            <CardContent className="space-y-2 p-6">
+              <Label
+                htmlFor="nominal_komisi"
+                className="text-[11px] font-black uppercase italic"
+              >
+                Nominal Komisi (Rp)
+              </Label>
+              <Input
+                id="nominal_komisi"
+                type="text"
+                inputMode="numeric"
+                placeholder="0"
+                value={formData.nominal_komisi || ""}
+                disabled={komisiTerkunci}
+                onChange={(e) =>
+                  handleNumericChange("nominal_komisi", e.target.value)
+                }
+                className="h-11 font-mono"
+              />
+              <p className="text-[10px] text-zinc-500">
+                {komisiTerkunci
+                  ? "Komisi sudah lunas dibayar lewat jurnal, nominal terkunci."
+                  : "Tidak mengubah total tagihan."}
+              </p>
+            </CardContent>
+          </Card>
         </div>
 
         {/* RINGKASAN & ACTION */}
@@ -639,6 +690,62 @@ export default function EditInvoicePage() {
                   {formatIDR(calculation.totalAkhir)}
                 </h2>
               </div>
+
+              {/* KOMISI (TIDAK DITAGIHKAN) */}
+              {formData.nominal_komisi > 0 && (
+                <div className="space-y-3 rounded-3xl border border-zinc-800 bg-zinc-950/50 p-5 text-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black tracking-widest uppercase italic opacity-50">
+                      Komisi (tidak ditagihkan)
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        statusKomisiTampil === "Lunas"
+                          ? "bg-emerald-500/10 text-emerald-400"
+                          : "bg-amber-500/10 text-amber-400"
+                      }`}
+                    >
+                      {statusKomisiTampil}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[10px] font-bold uppercase opacity-40">
+                      Nominal
+                    </span>
+                    <span className="font-mono font-bold">
+                      {formatIDR(formData.nominal_komisi)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[10px] font-bold uppercase opacity-40">
+                      No. Nota
+                    </span>
+                    <span className="font-mono text-xs">
+                      {nomorNotaDari(formData.nomor_invoice) || "-"}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setNotaOpen(true)}
+                    className="h-9 w-full rounded-2xl border-zinc-700 bg-transparent text-xs font-bold text-zinc-200 hover:bg-zinc-800 hover:text-white"
+                  >
+                    Lihat Nota
+                  </Button>
+                </div>
+              )}
+
+              <NotaKomisiDialog
+                open={notaOpen}
+                onOpenChange={setNotaOpen}
+                nomorNota={nomorNotaDari(formData.nomor_invoice)}
+                nomorInvoice={formData.nomor_invoice}
+                perusahaan={formData.perusahaan_tujuan}
+                tanggal={formData.tanggal}
+                nominalKomisi={formData.nominal_komisi}
+                komisiDibayar={komisiInfo.dibayar}
+                status={statusKomisiTampil}
+              />
 
               <Button
                 onClick={() => handleUpdate()}

@@ -1,6 +1,7 @@
 "use server";
 
 import { db } from "@/lib/db";
+import { nomorNotaDari } from "@/lib/komisi";
 
 export type ReferensiTipe = "invoice" | "po";
 
@@ -17,6 +18,8 @@ export interface ReferensiInvoiceData {
   bayar_2: number;
   sisa_tagihan: number;
   status: string;
+  // Komisi invoice ini (null jika tidak ada komisi)
+  komisi: ReferensiNotaData | null;
 }
 
 export interface ReferensiPoData {
@@ -37,10 +40,95 @@ export interface ReferensiPoData {
   status_pembayaran: string;
 }
 
+export interface ReferensiNotaData {
+  tipe: "nota";
+  nomor: string; // nomor nota komisi
+  nomor_invoice: string;
+  perusahaan_tujuan: string;
+  nominal_komisi: number;
+  komisi_dibayar: number;
+  sisa_tagihan: number; // sisa komisi yang belum dibayar
+  status: string;
+}
+
 export type ReferensiMatch =
   | { found: "invoice"; data: ReferensiInvoiceData }
   | { found: "po"; data: ReferensiPoData }
+  | { found: "nota"; data: ReferensiNotaData }
   | { found: null };
+
+/**
+ * Data komisi sebuah invoice (dicocokkan persis ke nomor invoice).
+ * Null jika invoice tidak ada atau tidak punya komisi.
+ */
+async function komisiDariInvoice(
+  conn: any,
+  nomorInvoice: string
+): Promise<ReferensiNotaData | null> {
+  const nomorNota = nomorNotaDari(nomorInvoice);
+
+  const [rows]: any = await conn.query(
+    `SELECT nomor_invoice, perusahaan_tujuan, nominal_komisi
+     FROM tb_invoice
+     WHERE BINARY TRIM(nomor_invoice) = BINARY ?
+       AND COALESCE(nominal_komisi, 0) > 0
+     LIMIT 1`,
+    [nomorInvoice]
+  );
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+
+  const inv = rows[0];
+  const nominal = Math.round(Number(inv.nominal_komisi) || 0);
+
+  // Pembayaran komisi = Debit 22100 dengan referensi nomor invoice / nota.
+  const [bayarRows]: any = await conn.query(
+    `SELECT COALESCE(SUM(ji.debit), 0) AS dibayar
+     FROM tb_jurnal j
+     JOIN tb_jurnal_item ji ON ji.jurnal_id = j.id
+     WHERE ji.no_akun = '22100'
+       AND COALESCE(ji.debit, 0) > 0
+       AND BINARY TRIM(j.no_referensi) IN (BINARY ?, BINARY ?)`,
+    [nomorInvoice, nomorNota]
+  );
+  const dibayar = Math.round(Number(bayarRows?.[0]?.dibayar) || 0);
+
+  return {
+    tipe: "nota",
+    nomor: nomorNota,
+    nomor_invoice: inv.nomor_invoice,
+    perusahaan_tujuan: inv.perusahaan_tujuan || "",
+    nominal_komisi: nominal,
+    komisi_dibayar: dibayar,
+    sisa_tagihan: Math.max(0, nominal - dibayar),
+    status: dibayar >= nominal ? "Lunas" : "Belum Lunas",
+  };
+}
+
+/**
+ * Lookup nota komisi. Nomor nota = nomor invoice dengan "INV" diganti "NOTA".
+ */
+async function lookupNotaKomisi(
+  conn: any,
+  nomorNota: string
+): Promise<ReferensiNotaData | null> {
+  if (!/\bNOTA\b/.test(nomorNota)) return null;
+  return komisiDariInvoice(conn, nomorNota.replace(/\bNOTA\b/, "INV"));
+}
+
+/**
+ * Dipakai server action jurnal di dalam transaksi (koneksi yang sama).
+ * Menerima nomor nota atau nomor invoice.
+ */
+export async function lookupKomisiTx(
+  conn: any,
+  nomorNotaAtauInvoice: string
+): Promise<ReferensiNotaData | null> {
+  const nomor = (nomorNotaAtauInvoice || "").trim();
+  return (
+    (await lookupNotaKomisi(conn, nomor)) ??
+    (await komisiDariInvoice(conn, nomor))
+  );
+}
 
 /**
  * Lookup No. Referensi ke tabel tb_invoice lalu tb_po.
@@ -53,6 +141,10 @@ export async function lookupReferensi(noRef: string): Promise<ReferensiMatch> {
   const like = `%${trimmed}%`;
 
   try {
+    // Nota komisi dicek lebih dulu (nomor nota berisi "NOTA").
+    const nota = await lookupNotaKomisi(db, trimmed);
+    if (nota) return { found: "nota", data: nota };
+
     const [invoices]: any = await db.query(
       `SELECT nomor_invoice, perusahaan_tujuan, npwp, alamat_perusahaan,
               tanggal, tanggal_jatuhtempo, total, bayar_1, bayar_2, status
@@ -84,6 +176,7 @@ export async function lookupReferensi(noRef: string): Promise<ReferensiMatch> {
           bayar_2: b2,
           sisa_tagihan: sisa,
           status: inv.status || "",
+          komisi: await komisiDariInvoice(db, String(inv.nomor_invoice).trim()),
         },
       };
     }

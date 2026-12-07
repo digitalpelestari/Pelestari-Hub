@@ -17,6 +17,8 @@ import {
 } from "lucide-react"
 import Link from "next/link"
 import { getInvoiceById } from "@/app/actions/invoice"
+import { NotaKomisiDialog } from "@/components/nota-komisi-dialog"
+import { cetakInvoice } from "@/lib/cetak-invoice"
 
 export default function InvoiceDetailPage() {
   const params = useParams()
@@ -30,6 +32,7 @@ export default function InvoiceDetailPage() {
 
   const [loading, setLoading] = useState(true)
   const [data, setData] = useState<any>(null)
+  const [notaOpen, setNotaOpen] = useState(false)
 
   useEffect(() => {
     async function loadInvoice() {
@@ -112,7 +115,7 @@ export default function InvoiceDetailPage() {
         </div>
         <div className="flex gap-3">
           <Button
-            onClick={() => window.print()}
+            onClick={() => cetakInvoice(data)}
             className="h-14 rounded-2xl bg-black px-10 font-black tracking-tighter text-white uppercase italic shadow-2xl transition-all hover:bg-zinc-800 active:scale-95"
           >
             <Printer className="mr-3 h-5 w-5 stroke-[3]" /> Cetak PDF / Nota
@@ -388,6 +391,62 @@ export default function InvoiceDetailPage() {
                   {formatIDR(data.total)}
                 </h2>
               </div>
+
+              {/* KOMISI (TIDAK DITAGIHKAN) */}
+              {Number(data.nominal_komisi) > 0 && (
+                <div className="space-y-3 rounded-2xl border border-zinc-700/50 bg-zinc-800/40 p-5 text-sm">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-black tracking-widest uppercase italic opacity-50">
+                      Komisi (tidak ditagihkan)
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        data.status_komisi === "Lunas"
+                          ? "bg-emerald-500/10 text-emerald-400"
+                          : "bg-amber-500/10 text-amber-400"
+                      }`}
+                    >
+                      {data.status_komisi || "Belum Lunas"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[10px] font-bold uppercase opacity-40">
+                      Nominal
+                    </span>
+                    <span className="font-mono font-bold">
+                      {formatIDR(Number(data.nominal_komisi))}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-[10px] font-bold uppercase opacity-40">
+                      No. Nota
+                    </span>
+                    <span className="font-mono text-xs">
+                      {data.nomor_nota || "-"}
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setNotaOpen(true)}
+                    className="h-9 w-full rounded-2xl border-zinc-700 bg-transparent text-xs font-bold text-zinc-200 hover:bg-zinc-800 hover:text-white"
+                  >
+                    Lihat Nota
+                  </Button>
+                </div>
+              )}
+
+              <NotaKomisiDialog
+                open={notaOpen}
+                onOpenChange={setNotaOpen}
+                nomorNota={data.nomor_nota || ""}
+                nomorInvoice={data.nomor_invoice || ""}
+                perusahaan={data.perusahaan_tujuan || ""}
+                tanggal={data.tanggal ? String(data.tanggal) : ""}
+                nominalKomisi={Number(data.nominal_komisi) || 0}
+                komisiDibayar={Number(data.komisi_dibayar) || 0}
+                status={data.status_komisi === "Lunas" ? "Lunas" : "Belum Lunas"}
+              />
 
               <div className="mt-8 flex flex-col gap-2">
                 <div className="flex items-center gap-3 rounded-2xl border border-zinc-700/50 bg-zinc-800/40 p-4">

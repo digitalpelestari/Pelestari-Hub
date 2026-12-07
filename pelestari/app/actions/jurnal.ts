@@ -3,7 +3,7 @@
 import { db } from "@/lib/db";
 import { revalidatePath } from "next/cache";
 import ExcelJS from "exceljs";
-import { lookupReferensi } from "@/app/actions/referensi";
+import { lookupReferensi, lookupKomisiTx } from "@/app/actions/referensi";
 import { catatActivityLog, getLogUser } from "@/lib/activityLog";
 
 interface JurnalItemPayload {
@@ -1963,6 +1963,181 @@ export async function createJurnalUmum(payload: JurnalPayload) {
  * CREATE JURNAL DENGAN REFERENSI INVOICE / PO
  * ============================================================
  */
+/**
+ * ============================================================
+ * PEMBAYARAN KOMISI (REFERENSI NOTA)
+ * ============================================================
+ * Debit 22100 Utang PPh 21 / Kredit Kas/Bank.
+ * Status komisi dihitung dari jurnal ini (lihat app/actions/invoice.ts),
+ * jadi tidak ada kolom invoice yang diubah. invoice_id sengaja dikosongkan
+ * agar jurnal pembayaran tidak ikut terhapus/tertimpa saat invoice diedit.
+ */
+// Jurnal berisi Debit 22100 tanpa akun Piutang 12100 = pembayaran komisi.
+function isJurnalPembayaranKomisi(payload: JurnalPayload) {
+  const adaDebit22100 = payload.items.some(
+    (item) =>
+      String(item.accountCode || "").trim() === "22100" &&
+      (Number(item.debit) || 0) > 0
+  );
+  const adaPiutang = payload.items.some(
+    (item) =>
+      String(item.accountCode || "").trim() === "12100" &&
+      (Number(item.debit) || 0) + (Number(item.kredit) || 0) > 0
+  );
+  return adaDebit22100 && !adaPiutang;
+}
+
+// referensi: nomor nota atau nomor invoice yang persis (disimpan apa adanya).
+async function createJurnalPembayaranKomisi(
+  payload: JurnalPayload,
+  referensi: string
+) {
+  const connection = await db.getConnection();
+
+  try {
+    await connection.beginTransaction();
+
+    const nota = await lookupKomisiTx(connection, referensi);
+    if (!nota) {
+      await connection.rollback();
+      return {
+        success: false,
+        message: `Invoice/nota "${referensi}" tidak memiliki komisi. Jurnal tidak disimpan.`,
+      };
+    }
+
+    let debit22100 = 0;
+    let kredit22100 = 0;
+    for (const item of payload.items) {
+      if (String(item.accountCode || "").trim() === "22100") {
+        debit22100 += Number(item.debit) || 0;
+        kredit22100 += Number(item.kredit) || 0;
+      }
+    }
+
+    if (debit22100 <= 0 || kredit22100 > 0) {
+      await connection.rollback();
+      return {
+        success: false,
+        message:
+          "Untuk pembayaran komisi, isi akun 22100 Utang PPh 21 di sisi Debit dan akun Kas/Bank di sisi Kredit. Transaksi dibatalkan.",
+      };
+    }
+
+    const EPSILON = 1;
+    if (debit22100 > nota.sisa_tagihan + EPSILON) {
+      await connection.rollback();
+      return {
+        success: false,
+        message:
+          `Nominal pembayaran komisi (Rp ${debit22100.toLocaleString("id-ID")}) ` +
+          `melebihi sisa komisi ${nota.nomor} (Rp ${nota.sisa_tagihan.toLocaleString("id-ID")}).`,
+      };
+    }
+
+    const [headerResult]: any = await connection.query(
+      `INSERT INTO tb_jurnal (
+        tanggal,
+        no_registrasi,
+        no_referensi,
+        invoice_id,
+        po_id,
+        penerima_id,
+        pemohon_id,
+        keterangan
+      )
+      VALUES (?, ?, ?, NULL, NULL, ?, ?, ?)`,
+      [
+        payload.tanggal,
+        payload.noRegistrasi,
+        referensi,
+        payload.penerimaId ?? null,
+        payload.pemohonId ?? null,
+        payload.keterangan,
+      ]
+    );
+    const jurnalId = headerResult.insertId;
+
+    const itemsTersimpan: JurnalItemPayload[] = [];
+    for (const item of payload.items) {
+      const debitVal = Number(item.debit) || 0;
+      const kreditVal = Number(item.kredit) || 0;
+      if (debitVal === 0 && kreditVal === 0) continue;
+
+      await connection.query(
+        `INSERT INTO tb_jurnal_item (
+          jurnal_id,
+          no_akun,
+          debit,
+          kredit,
+          keterangan
+        )
+        VALUES (?, ?, ?, ?, ?)`,
+        [jurnalId, item.accountCode, debitVal, kreditVal, item.keterangan || ""]
+      );
+      await applySaldoAkun(
+        connection,
+        item.accountCode,
+        debitVal,
+        kreditVal,
+        false
+      );
+      itemsTersimpan.push({
+        accountCode: item.accountCode,
+        debit: debitVal,
+        kredit: kreditVal,
+        keterangan: item.keterangan || "",
+      });
+    }
+
+    await catatActivityLog(connection, {
+      aksi: payload.logAksi ?? "CREATE",
+      recordId: jurnalId,
+      noRegistrasi: payload.noRegistrasi,
+      dataSesudah: {
+        tanggal: payload.tanggal,
+        noReferensi: referensi,
+        referensi: {
+          jenis: "nota",
+          nomor: nota.nomor,
+          nomorInvoice: nota.nomor_invoice,
+          netBayar: debit22100,
+        },
+        penerimaId: payload.penerimaId ?? null,
+        pemohonId: payload.pemohonId ?? null,
+        keterangan: payload.keterangan,
+        items: itemsTersimpan,
+      },
+      keterangan: `Jurnal ${payload.noRegistrasi} dibuat (pembayaran komisi ${nota.nomor})`,
+      ...(await getLogUser()),
+    });
+
+    await connection.commit();
+
+    revalidatePath("/dashboard/finance/pos/jurnal");
+    revalidatePath("/dashboard/finance/riwayat");
+    revalidatePath("/dashboard/finance/invoices");
+
+    const lunas = debit22100 + EPSILON >= nota.sisa_tagihan;
+    return {
+      success: true,
+      message:
+        `Jurnal tersimpan. Pembayaran komisi ${nota.nomor} ` +
+        `Rp ${debit22100.toLocaleString("id-ID")}` +
+        (lunas ? " — komisi LUNAS." : " — komisi belum lunas."),
+    };
+  } catch (error: any) {
+    await connection.rollback();
+    console.error("CREATE_JURNAL_KOMISI_ERROR:", error);
+    return {
+      success: false,
+      message: error.message || "Gagal menyimpan jurnal pembayaran komisi.",
+    };
+  } finally {
+    connection.release();
+  }
+}
+
 export async function createJurnalDenganReferensiInvoiceOnly(
   payload: JurnalPayload
 ) {
@@ -1975,6 +2150,22 @@ export async function createJurnalDenganReferensiInvoiceOnly(
    */
   if (!payload.noReferensi?.trim()) {
     return await createJurnalUmum(payload);
+  }
+
+  /**
+   * Pembayaran komisi dengan referensi nomor nota.
+   */
+  if (lookup.found === "nota") {
+    return await createJurnalPembayaranKomisi(payload, lookup.data.nomor);
+  }
+
+  /**
+   * Pembayaran komisi dengan referensi nomor invoice:
+   * dibedakan dari pembayaran piutang lewat akunnya
+   * (Debit 22100, tanpa akun Piutang 12100).
+   */
+  if (lookup.found === "invoice" && isJurnalPembayaranKomisi(payload)) {
+    return await createJurnalPembayaranKomisi(payload, lookup.data.nomor);
   }
 
   /**

@@ -290,7 +290,34 @@ export default function KasirJurnalPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
-    if (referensiMatch.found === "invoice" || referensiMatch.found === "po") {
+    // Pembayaran komisi: referensi nota, ATAU referensi invoice dengan
+    // Debit 22100 tanpa akun Piutang (dibedakan dari pelunasan piutang).
+    const adaDebit22100 = form.items.some(
+      (item) => item.accountCode === "22100" && parseDecimal(item.debit) > 0
+    )
+    const adaPiutang = form.items.some(
+      (item) =>
+        (item.accountType || "").toUpperCase().includes("PIUTANG") &&
+        parseDecimal(item.debit) + parseDecimal(item.kredit) > 0
+    )
+    const komisiTarget =
+      referensiMatch.found === "nota"
+        ? referensiMatch.data
+        : referensiMatch.found === "invoice" && adaDebit22100 && !adaPiutang
+          ? referensiMatch.data.komisi
+          : undefined
+    const modeKomisi = komisiTarget !== undefined
+
+    if (modeKomisi && komisiTarget === null) {
+      return swal.warning(
+        `Invoice ${referensiMatch.found === "invoice" ? referensiMatch.data.nomor : ""} tidak memiliki komisi.`
+      )
+    }
+
+    if (
+      !modeKomisi &&
+      (referensiMatch.found === "invoice" || referensiMatch.found === "po")
+    ) {
       const keyword = referensiMatch.found === "invoice" ? "PIUTANG" : "UTANG"
       const hasTarget = form.items.some((item) => {
         const tipe = (item.accountType || "").toUpperCase()
@@ -312,10 +339,44 @@ export default function KasirJurnalPage() {
       }
     }
 
+    // Pembayaran komisi: Debit 22100 Utang PPh 21 / Kredit Kas/Bank
+    if (modeKomisi && komisiTarget) {
+      const debit22100 = form.items.reduce(
+        (sum, item) =>
+          item.accountCode === "22100" ? sum + parseDecimal(item.debit) : sum,
+        0
+      )
+      const kredit22100 = form.items.reduce(
+        (sum, item) =>
+          item.accountCode === "22100" ? sum + parseDecimal(item.kredit) : sum,
+        0
+      )
+      const hasBankKredit = form.items.some(
+        (item) =>
+          (item.accountType || "").toUpperCase().includes("KAS/BANK") &&
+          parseDecimal(item.kredit) > 0
+      )
+
+      if (debit22100 <= 0 || kredit22100 > 0 || !hasBankKredit) {
+        return swal.warning(
+          "Untuk pembayaran komisi, harap isi akun 22100 Utang PPh 21 (Debit) dan Bank/Kas (Kredit)!"
+        )
+      }
+
+      if (debit22100 > komisiTarget.sisa_tagihan) {
+        return swal.warning(
+          `Nominal pembayaran komisi (Rp ${debit22100.toLocaleString("id-ID")}) melebihi sisa komisi ${komisiTarget.nomor} (Rp ${komisiTarget.sisa_tagihan.toLocaleString("id-ID")}).`
+        )
+      }
+    }
+
     if (!isBalanced)
       return swal.warning("Total Debit dan Kredit harus seimbang (Balanced)!")
 
-    if (referensiMatch.found === "invoice" || referensiMatch.found === "po") {
+    if (
+      !modeKomisi &&
+      (referensiMatch.found === "invoice" || referensiMatch.found === "po")
+    ) {
       const sisaTagihan = Number(referensiMatch.data.sisa_tagihan) || 0
       const keyword = referensiMatch.found === "invoice" ? "PIUTANG" : "UTANG"
 
@@ -517,6 +578,19 @@ export default function KasirJurnalPage() {
                         </span>
                       </Badge>
                     )}
+                    {!isLooking &&
+                      referensiMatch.found === "invoice" &&
+                      referensiMatch.data.komisi && (
+                        <Badge
+                          className="max-w-full truncate rounded-[2px] border border-sky-300 bg-sky-100 px-1 py-0 text-[7px] font-bold text-sky-800 hover:bg-sky-100"
+                          title="Untuk bayar komisi: Debit 22100 Utang PPh 21 / Kredit Kas/Bank (tanpa akun Piutang)"
+                        >
+                          Komisi Rp{" "}
+                          {referensiMatch.data.komisi.sisa_tagihan.toLocaleString(
+                            "id-ID"
+                          )}
+                        </Badge>
+                      )}
                     {!isLooking && referensiMatch.found === "po" && (
                       <Badge
                         className="max-w-full truncate rounded-[2px] border border-amber-300 bg-amber-100 px-1 py-0 text-[7px] font-bold text-amber-800 hover:bg-amber-100"
@@ -525,6 +599,21 @@ export default function KasirJurnalPage() {
                         ✓ {referensiMatch.data.nomor}{" "}
                         <span className="font-mono">
                           (Rp{" "}
+                          {referensiMatch.data.sisa_tagihan.toLocaleString(
+                            "id-ID"
+                          )}
+                          )
+                        </span>
+                      </Badge>
+                    )}
+                    {!isLooking && referensiMatch.found === "nota" && (
+                      <Badge
+                        className="max-w-full truncate rounded-[2px] border border-sky-300 bg-sky-100 px-1 py-0 text-[7px] font-bold text-sky-800 hover:bg-sky-100"
+                        title={`NOTA KOMISI: ${referensiMatch.data.nomor} — ${referensiMatch.data.perusahaan_tujuan} (Sisa komisi Rp ${referensiMatch.data.sisa_tagihan.toLocaleString("id-ID")})`}
+                      >
+                        ✓ {referensiMatch.data.nomor}{" "}
+                        <span className="font-mono">
+                          (Komisi Rp{" "}
                           {referensiMatch.data.sisa_tagihan.toLocaleString(
                             "id-ID"
                           )}

@@ -32,12 +32,15 @@ import {
 import { createInvoice, getNextInvoiceNumber } from "@/app/actions/invoice"
 import { uploadFileToR2Action } from "@/app/actions/upload-r2"
 import { swal } from "@/lib/sweetalert"
+import { nomorNotaDari } from "@/lib/komisi"
+import { NotaKomisiDialog } from "@/components/nota-komisi-dialog"
 
 export default function CreateInvoicePage() {
   const router = useRouter()
   const [loading, setLoading] = useState(false)
   const [uploadingCL, setUploadingCL] = useState(false)
   const [clFileName, setClFileName] = useState("")
+  const [notaOpen, setNotaOpen] = useState(false)
 
   const [formData, setFormData] = useState({
     nomor_invoice: "",
@@ -61,6 +64,7 @@ export default function CreateInvoicePage() {
     is_pph23: false,
     is_ppn11: false,
     is_pnbp: false,
+    nominal_komisi: 0,
     status: "Belum Lunas",
   })
 
@@ -577,6 +581,37 @@ export default function CreateInvoicePage() {
             </CardContent>
           </Card>
 
+          {/* KOMISI */}
+          <Card className="border-zinc-200/80 shadow-sm dark:border-zinc-800">
+            <CardHeader className="pb-4">
+              <CardTitle className="text-base font-semibold text-zinc-900 dark:text-zinc-100">
+                Komisi
+              </CardTitle>
+              <CardDescription>Tidak mengubah total tagihan.</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+                  Nominal Komisi (Rp)
+                </Label>
+                <Input
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="0"
+                  value={formData.nominal_komisi || ""}
+                  onChange={(e) => {
+                    const val = e.target.value.replace(/\D/g, "")
+                    setFormData((prev) => ({
+                      ...prev,
+                      nominal_komisi: val === "" ? 0 : Number(val),
+                    }))
+                  }}
+                  className="h-10 font-mono text-sm"
+                />
+              </div>
+            </CardContent>
+          </Card>
+
           {/* LAMPIRAN CLOUDFLARE R2 */}
           <Card className="border-zinc-200/80 shadow-sm dark:border-zinc-800">
             <CardHeader className="pb-4">
@@ -902,8 +937,55 @@ export default function CreateInvoicePage() {
                     {formatIDR(calculation.totalAkhir)}
                   </div>
                 </div>
+
+                {/* KOMISI (TIDAK DITAGIHKAN) */}
+                {formData.nominal_komisi > 0 && (
+                  <div className="space-y-2 rounded-xl border border-zinc-800 bg-zinc-950/50 p-3 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+                        Komisi (tidak ditagihkan)
+                      </span>
+                      <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-400">
+                        Belum Lunas
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-zinc-400">Nominal</span>
+                      <span className="font-mono font-semibold text-zinc-200">
+                        {formatIDR(formData.nominal_komisi)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-zinc-400">No. Nota</span>
+                      <span className="font-mono text-zinc-300">
+                        {nomorNotaDari(formData.nomor_invoice) || "-"}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setNotaOpen(true)}
+                      className="h-8 w-full border-zinc-700 bg-transparent text-xs text-zinc-200 hover:bg-zinc-800 hover:text-white"
+                    >
+                      <FileText className="mr-1.5 h-3.5 w-3.5" />
+                      Lihat Nota
+                    </Button>
+                  </div>
+                )}
               </CardContent>
             </Card>
+
+            <NotaKomisiDialog
+              open={notaOpen}
+              onOpenChange={setNotaOpen}
+              nomorNota={nomorNotaDari(formData.nomor_invoice)}
+              nomorInvoice={formData.nomor_invoice}
+              perusahaan={formData.perusahaan_tujuan}
+              tanggal={formData.tanggal}
+              nominalKomisi={formData.nominal_komisi}
+              status="Belum Lunas"
+            />
 
             <div className="space-y-2 pt-1">
               <Button
