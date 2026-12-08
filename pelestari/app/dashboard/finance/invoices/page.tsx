@@ -926,26 +926,6 @@ export default function InvoiceListPage() {
                                   </button>
                                 )}
                               </div>
-
-                              {/* 3. Nota Komisi (otomatis, hanya jika ada komisi) */}
-                              {inv.nominal_komisi > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setNotaInvoice(inv)}
-                                  className="flex items-center gap-1 text-[9px] font-semibold text-zinc-400 hover:text-zinc-700 hover:underline"
-                                  title={`Lihat Nota Komisi (${inv.status_komisi === "Lunas" ? "Lunas" : "Belum Lunas"})`}
-                                >
-                                  <Receipt className="h-3 w-3" />
-                                  Nota
-                                  <span
-                                    className={`h-1.5 w-1.5 rounded-full ${
-                                      inv.status_komisi === "Lunas"
-                                        ? "bg-emerald-500"
-                                        : "bg-rose-500"
-                                    }`}
-                                  />
-                                </button>
-                              )}
                             </div>
                           </TableCell>
 
@@ -1012,6 +992,31 @@ export default function InvoiceListPage() {
                               >
                                 <Printer className="h-4 w-4" />
                               </Button>
+
+                              {/* NOTA KOMISI: merah = belum dibayar, kuning = dibayar sebagian, hijau = lunas */}
+                              {inv.nominal_komisi > 0 && (
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className={`h-8 w-8 rounded-sm ${
+                                    inv.status_komisi === "Lunas"
+                                      ? "text-emerald-600 hover:bg-emerald-50 hover:text-emerald-700"
+                                      : inv.komisi_dibayar > 0
+                                        ? "text-amber-500 hover:bg-amber-50 hover:text-amber-600"
+                                        : "text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                                  }`}
+                                  title={`Nota Komisi (${
+                                    inv.status_komisi === "Lunas"
+                                      ? "Lunas"
+                                      : inv.komisi_dibayar > 0
+                                        ? "Dibayar Sebagian"
+                                        : "Belum Dibayar"
+                                  })`}
+                                  onClick={() => setNotaInvoice(inv)}
+                                >
+                                  <Receipt className="h-4 w-4" />
+                                </Button>
+                              )}
 
                               <AlertDialog>
                                 <AlertDialogTrigger>
