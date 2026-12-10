@@ -249,6 +249,9 @@ export default function ImportJurnalPage() {
       </TableCell>
       {renderPenerima(row)}
       <TableCell className="text-xs">{row.namaPemohon || "-"}</TableCell>
+      <TableCell className="max-w-[260px] text-xs whitespace-normal break-words">
+        {row.keterangan || "-"}
+      </TableCell>
       <TableCell className="text-right font-mono text-xs">
         {new Intl.NumberFormat("id-ID").format(row.nominal)}
       </TableCell>
@@ -486,7 +489,7 @@ export default function ImportJurnalPage() {
           </div>
 
           <div className="overflow-x-auto">
-            <Table className="min-w-[900px]">
+            <Table className="min-w-[1100px]">
               <TableHeader>
                 <TableRow className="text-[11px] text-zinc-500 uppercase">
                   <TableHead>No. Registrasi</TableHead>
@@ -496,6 +499,7 @@ export default function ImportJurnalPage() {
                   <TableHead>Akun Lawan (Pendapatan)</TableHead>
                   <TableHead>Penerima</TableHead>
                   <TableHead>Pemohon</TableHead>
+                  <TableHead>Keterangan</TableHead>
                   <TableHead className="text-right">Debit</TableHead>
                   <TableHead>Status</TableHead>
                 </TableRow>
@@ -517,7 +521,7 @@ export default function ImportJurnalPage() {
           </div>
 
           <div className="overflow-x-auto">
-            <Table className="min-w-[900px]">
+            <Table className="min-w-[1100px]">
               <TableHeader>
                 <TableRow className="text-[11px] text-zinc-500 uppercase">
                   <TableHead>No. Registrasi</TableHead>
@@ -526,6 +530,7 @@ export default function ImportJurnalPage() {
                   <TableHead>Akun Lawan (Beban)</TableHead>
                   <TableHead>Penerima</TableHead>
                   <TableHead>Pemohon</TableHead>
+                  <TableHead>Keterangan</TableHead>
                   <TableHead className="text-right">Kredit</TableHead>
                   <TableHead>Status</TableHead>
                 </TableRow>
