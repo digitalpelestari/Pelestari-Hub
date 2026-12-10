@@ -715,14 +715,60 @@ export async function previewImportJurnal(
                 .filter(Boolean)
                 .join(" ");
 
-            const akunPiutang = resolveAkunPiutang(
-                akunRows,
-                sumberAkunPiutang,
-                akunPiutangExcel
+            // Kalau Excel mengisi Kelompok Biaya + Jenis Biaya (format register
+            // bank), akun lawan diambil dari situ, sama seperti CO. Piutang
+            // (Usaha/Pegawai) hanya dipakai saat kedua kolom itu kosong.
+            const kelompokBiayaCi = toText(
+                getCellValue(row, headerMap, "Kelompok Biaya")
+            );
+            const jenisBiayaCi = toText(
+                getCellValue(row, headerMap, "Jenis Biaya")
+            );
+            const pakaiKelompokBiaya = Boolean(
+                kelompokBiayaCi.trim() || jenisBiayaCi.trim()
             );
 
-            console.log(`DETEKSI PIUTANG CI ${sheet.name}#${r}:`, {
+            let akunPiutang: {
+                noAkun: string | null;
+                namaAkun: string | null;
+                skor: number | null;
+            };
+
+            if (pakaiKelompokBiaya) {
+                if (
+                    norm(kelompokBiayaCi) === "rab" &&
+                    norm(jenisBiayaCi) === "pelatihan"
+                ) {
+                    akunPiutang = {
+                        noAkun: "99-0001",
+                        namaAkun: "Pelatihan",
+                        skor: 1,
+                    };
+                } else {
+                    const akun = cariAkunBeban(
+                        kelompokBiayaCi,
+                        jenisBiayaCi,
+                        kelompokRows,
+                        akunRows
+                    );
+                    akunPiutang = {
+                        noAkun: akun?.noAkun ?? null,
+                        namaAkun: akun?.namaAkun ?? null,
+                        skor: akun?.skor ?? null,
+                    };
+                }
+            } else {
+                akunPiutang = resolveAkunPiutang(
+                    akunRows,
+                    sumberAkunPiutang,
+                    akunPiutangExcel
+                );
+            }
+
+            console.log(`DETEKSI AKUN LAWAN CI ${sheet.name}#${r}:`, {
                 teksSumberLawan,
+                kelompokBiayaCi,
+                jenisBiayaCi,
                 akunPiutangExcel,
                 sumberAkunPiutang,
                 terpilih: akunPiutang,
@@ -762,7 +808,9 @@ export async function previewImportJurnal(
                 preview.alasanDilewati = `Rekening "${rekeningExcel}" belum dimapping ke akun Kas/Bank`;
             } else if (!akunPiutang.noAkun) {
                 preview.status = "dilewati";
-                preview.alasanDilewati = `Akun Piutang Pegawai tidak ditemukan di daftar akun aktif untuk baris ${noRegistrasi}`;
+                preview.alasanDilewati = pakaiKelompokBiaya
+                    ? `Tidak ditemukan akun "${jenisBiayaCi || "(kosong)"}" di kelompok "${kelompokBiayaCi || "(kosong)"}"`
+                    : `Akun Piutang Pegawai tidak ditemukan di daftar akun aktif untuk baris ${noRegistrasi}`;
             } else if (debit <= 0) {
                 preview.status = "dilewati";
                 preview.alasanDilewati = "Nominal debit kosong / nol";
