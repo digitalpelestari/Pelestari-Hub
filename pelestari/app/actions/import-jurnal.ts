@@ -796,7 +796,11 @@ export async function previewImportJurnal(
                 namaAkunLawan: akunPiutang.namaAkun,
                 skorMatchLawan: akunPiutang.skor,
                 nominal: debit,
-                keterangan: [detail, perusahaan].filter(Boolean).join(" - "),
+                // Pakai kolom Keterangan/Uraian dari Excel; kalau kosong,
+                // jatuh ke Detail + Perusahaan seperti sebelumnya.
+                keterangan:
+                    indikasiPiutang ||
+                    [detail, perusahaan].filter(Boolean).join(" - "),
                 status: "siap",
             };
 
